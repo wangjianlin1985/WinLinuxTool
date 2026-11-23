@@ -3,7 +3,7 @@
   "settings": {
     "defaultShell": "powershell",
     "encoding": "auto",
-    "edgeHide": true,
+    "edgeHide": false,
     "closeToTray": true,
     "proxy": "",
     "proxies": "http://127.0.0.1:7890|http://127.0.0.1:10809|socks5://127.0.0.1:10808",
@@ -792,11 +792,29 @@
           "shell": "powershell",
           "danger": false,
           "stream": true
+        },
+        {
+          "name": "重启资源管理器",
+          "cmd": "taskkill /f /im explorer.exe & start explorer.exe",
+          "params": "",
+          "desc": "",
+          "shell": "cmd",
+          "danger": false,
+          "stream": true
+        },
+        {
+          "name": "查看Vmware占内存",
+          "cmd": "$p=Get-Process vmware-vmx; $p | ForEach-Object {\"PID: $($_.Id)  工作集内存: {0:N2}G\" -f ($_.WorkingSet64/1GB)}; \"VMware总内存占用：{0:N2}G\" -f (($p | Measure-Object WorkingSet64 -Sum).Sum/1GB); \"\"",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
         }
       ]
     },
     {
-      "name": "服务",
+      "name": "服务和注册表",
       "desc": "查看/启停 Windows 服务（OpenClaw Gateway 之类）",
       "commands": [
         {
@@ -906,6 +924,24 @@
           "shell": "cmd",
           "danger": true,
           "stream": true
+        },
+        {
+          "name": "查看txt打开方式",
+          "cmd": "reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.txt\\OpenWithList\"",
+          "params": "",
+          "desc": "",
+          "shell": "cmd",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "查询应用名称缓存",
+          "cmd": "reg query \"HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache\" /s",
+          "params": "",
+          "desc": "",
+          "shell": "cmd",
+          "danger": false,
+          "stream": false
         }
       ]
     },
@@ -1893,6 +1929,15 @@
           "shell": "cmd",
           "danger": false,
           "stream": true
+        },
+        {
+          "name": "idea的Maven路径",
+          "cmd": "D:\\Software\\IntelliJ_IDEA\\Idea\\plugins\\maven-plugin\\lib\\maven3\\bin",
+          "params": "",
+          "desc": "",
+          "shell": "",
+          "danger": false,
+          "stream": false
         }
       ]
     },
@@ -2499,6 +2544,24 @@
           "shell": "cmd",
           "danger": false,
           "stream": true
+        },
+        {
+          "name": "测试文件",
+          "cmd": "file:学习资料\\linux命令\\建立测试目录文件.txt",
+          "params": "",
+          "desc": "",
+          "shell": "cmd",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "好网站",
+          "cmd": "href:www.shuangyulin.com",
+          "params": "",
+          "desc": "",
+          "shell": "",
+          "danger": false,
+          "stream": false
         }
       ]
     }

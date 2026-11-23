@@ -1,0 +1,172 @@
+我提问：这个winlinux工具  这个ssh管理页面 这个命令列表框 我如果选中一个命令再右键菜单选新增命令的话 我想增加的命令就在选中的命令下面可以吗？
+如果没选中命令右键新增的话 直接保持原来的逻辑增加到最后？
+
+AI回答：
+你只需要修改 SshPane.pas 一个地方：TSshPane.EvCmdAdd 方法，其他地方不用改。
+我根据你上传的原始源码核对过了。你目前已经有 FSelCmdRow 变量，用来记录右键点击的命令行号，所以可以直接利用它，不需要增加新的成员变量。
+第一步：找到原来的方法
+在 SshPane.pas 搜索：
+procedure TSshPane.EvCmdAdd(Sender: TObject);
+
+第二步：修改变量声明
+原来是：
+var
+  C: string;
+  D: TSshCmdDlg;
+
+改成：
+var
+  C: string;
+  D: TSshCmdDlg;
+  I, Cnt, InsertIdx: Integer;
+
+第三步：修改新增命令的保存逻辑
+找到原来的这段代码：
+FLinux.Add(EscapeField(C) + '|' + EscapeField(Trim(D.EdtName.Text)) + '|' + EscapeField(Trim(D.MmoCmd.Text)) + '|' +
+           EscapeField(Trim(D.EdtDesc.Text)) + '|' + EscapeField(Trim(D.EdtSample.Text)));
+RefreshCmdUI;
+
+将它整体替换成：
+// 默认添加到命令库最后
+InsertIdx := -1;
+
+// 如果有选中的命令，则计算它在 FLinux 中的位置
+if FSelCmdRow >= 0 then
+begin
+  Cnt := 0;
+
+  for I := 0 to FLinux.Count - 1 do
+  begin
+    if LineField(FLinux[I], 0) = C then
+    begin
+      if Cnt = FSelCmdRow then
+      begin
+        InsertIdx := I + 1;
+        Break;
+      end;
+
+      Inc(Cnt);
+    end;
+  end;
+end;
+
+// 生成新命令数据
+C := EscapeField(C) + '|' +
+     EscapeField(Trim(D.EdtName.Text)) + '|' +
+     EscapeField(Trim(D.MmoCmd.Text)) + '|' +
+     EscapeField(Trim(D.EdtDesc.Text)) + '|' +
+     EscapeField(Trim(D.EdtSample.Text));
+
+// 有选中命令：插入到选中命令下面
+if InsertIdx >= 0 then
+  FLinux.Insert(InsertIdx, C)
+else
+  FLinux.Add(C);
+
+RefreshCmdUI;
+
+// 清除右键记录，避免影响下一次操作
+FSelCmdRow := -1;
+
+
+第四步：测试
+操作			预期结果
+选中第 2 条，右键新增	新命令出现在第 3 条
+选中最后一条，右键新增	新命令出现在最后
+在空白处右键新增		新命令添加到最后
+没有选中命令，右键新增	保持原来的逻辑
+
+特别注意： 这里使用 FLinux.Insert 而不是 FLvCmd.Items.Insert，因为你的命令实际保存在 FLinux 命令数据列表中，界面列表只是显示数据。这样才能保证保存 JSON 后命令顺序也正确。
+这次修改只涉及 SSH 命令新增逻辑，不需要改动 Windows 页面，也不需要修改 JSON 读写代码。
+
+
+
+我继续提问：windows管理页面如果选中命令点击新增按钮，新增的命令也要在选中命令的后面 如果没选中命令还是原来的逻辑添加到最后  怎么修改呢？告诉我修改方法
+
+AI回答：
+Windows 管理页面的修改更简单，只需要修改 MainForm.pas 中的 TfrmMain.AddCommand 方法。
+我核对了你上传的原始源码。Windows 页面使用的是 lvCmds 命令列表，命令数据实际保存在 C.Items 中。
+第一步：找到原来的方法
+搜索：
+procedure TfrmMain.AddCommand;
+
+第二步：增加两个变量
+原来的变量声明：
+var
+  C: TCategory;
+  Dlg: TCmdEditForm;
+  It: TCommandItem;
+
+改成：
+var
+  C: TCategory;
+  Dlg: TCmdEditForm;
+  It: TCommandItem;
+  SelIt: TCommandItem;
+  I, InsertIdx: Integer;
+
+第三步：记录选中命令的位置
+找到：
+C := CurrentCategory;
+if C = nil then
+begin
+  Warn('请先新建一个分类。');
+  Exit;
+end;
+
+在它后面增加：
+// 默认添加到最后
+InsertIdx := -1;
+
+// 获取当前选中的命令
+SelIt := CurrentItem;
+
+if SelIt <> nil then
+begin
+  for I := 0 to C.Items.Count - 1 do
+  begin
+    if C.Items[I] = SelIt then
+    begin
+      InsertIdx := I + 1;
+      Break;
+    end;
+  end;
+end;
+
+
+第四步：修改添加命令的位置
+找到原来的：
+C.Items.Add(It);
+
+替换成：
+// 有选中命令：插入到选中命令下面
+// 没有选中命令：添加到最后
+if InsertIdx >= 0 then
+  C.Items.Insert(InsertIdx, It)
+else
+  C.Items.Add(It);
+
+第五步：其他代码不动
+下面这段保持原样：
+finally
+  Dlg.Free;
+end;
+FillCategories(lstCats.ItemIndex);
+SaveConfig;
+
+
+修改后的效果
+操作	结果
+选中第 2 条，点击新增	新命令插入第 3 条
+选中最后一条，点击新增	新命令插入最后
+没有选中命令，点击新增	保持原逻辑，添加到最后
+没有选中命令，右键新增	同样添加到最后
+
+这次只修改 MainForm.pas 的 AddCommand 方法。
+
+这样 SSH 页面和 Windows 页面就拥有一致的命令新增体验，而且不会影响原来的编辑、删除、上下移动、JSON 保存逻辑。
+
+
+
+
+

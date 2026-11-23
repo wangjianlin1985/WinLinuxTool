@@ -137,7 +137,7 @@ Hadoop 默认会使用通配监听地址，适合这种多节点部署。
 </configuration>
 
 
-这里我保留了你原来的副本数 1，方便你随时只启动 Master。
+这里我保留了你原来的副本数 1，方便你随时只启动 Master【实测副本3只启动master也可以运行】
 
 等三节点集群运行后，可以通过下面的命令把指定目录的数据副本调整为 3：
 hdfs dfs -setrep -w 3 /bigdata/test
@@ -175,6 +175,11 @@ worker
 - Master 启动自己的 DataNode。
 - Worker1 启动 DataNode。
 - Worker2 启动 DataNode。
+
+
+
+
+
 
 我看完了你这份原来的 YARN 配置记录。结论是：
 需要修改的地方很少，原来的 YARN 配置基本可以保留。 你之前按照 6GB 内存的单机伪分布式环境设计的参数，在 B 方案中仍然适用。

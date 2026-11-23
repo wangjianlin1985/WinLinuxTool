@@ -1,0 +1,19 @@
+第一个问题：windows连接hive-server2执行mapperreduce任务的时候会报错：
+
+第一步：修改 hive-site.xml
+在 master 执行：vi /usr/local/bigdata/hive/conf/hive-site.xml
+在 </configuration> 前面增加，也就是最后面添加：
+
+    <!-- Hive MapReduce 任务所需的 Commons Collections 依赖 -->
+    <property>
+        <name>hive.aux.jars.path</name>
+        <value>file:///usr/local/bigdata/hive/lib/commons-collections-3.2.2.jar</value>
+    </property>
+
+保存退出。
+第二步：重启 HiveServer2 查看10000端口和10002端口开放
+第三步：验证配置
+进入 Hive CLI 或 Beeline，执行：SET hive.aux.jars.path;
+预期能看到：hive.aux.jars.path=file:///usr/local/bigdata/hive/lib/commons-collections-3.2.2.jar
+第四步：重新测试 COUNT
+SELECT COUNT(*) FROM test_dw.student;
