@@ -1,5 +1,4 @@
 第一个问题：windows连接hive-server2执行mapperreduce任务的时候会报错：
-
 第一步：修改 hive-site.xml
 在 master 执行：vi /usr/local/bigdata/hive/conf/hive-site.xml
 在 </configuration> 前面增加，也就是最后面添加：
@@ -12,8 +11,108 @@
 
 保存退出。
 第二步：重启 HiveServer2 查看10000端口和10002端口开放
-第三步：验证配置
-进入 Hive CLI 或 Beeline，执行：SET hive.aux.jars.path;
+第三步：验证配置  进入 Hive CLI 或 Beeline，执行：SET hive.aux.jars.path;
 预期能看到：hive.aux.jars.path=file:///usr/local/bigdata/hive/lib/commons-collections-3.2.2.jar
-第四步：重新测试 COUNT
-SELECT COUNT(*) FROM test_dw.student;
+第四步：重新测试 COUNT： SELECT COUNT(*) FROM test_dw.student;
+
+
+
+
+
+第二个问题： Hadoop 的 MapReduce JobHistory（历史服务器）没有正常启动，需要通过以下方法启动!
+JobHistoryServer 单独使用一个 systemd 服务单元文件更合理，这样 Hadoop 主集群和历史服务器职责分开，以后维护也方便。建议命名为 hadoop-historyserver.service。
+1. 创建服务单元文件
+cat > /etc/systemd/system/hadoop-historyserver.service <<'EOF'
+[Unit]
+Description=Hadoop MapReduce JobHistory Server
+After=network-online.target hadoop.service
+Wants=network-online.target
+Requires=hadoop.service
+
+[Service]
+Type=oneshot
+User=dsj_admin
+RemainAfterExit=yes
+WorkingDirectory=/home/dsj_admin
+ExecStart=/bin/bash -c 'source /etc/profile.d/bigdata.sh && mapred --daemon start historyserver'
+ExecStop=/bin/bash -c 'source /etc/profile.d/bigdata.sh && mapred --daemon stop historyserver'
+TimeoutStartSec=120
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+
+EOF
+
+这里有两个重要配置：
+- Requires=hadoop.service：启动历史服务器时，自动确保 Hadoop 主集群服务启动。
+- After=hadoop.service：确保 Hadoop 主集群启动完成后，再启动历史服务器。
+
+2. 设置开机启动
+systemctl enable hadoop-historyserver
+systemctl daemon-reload
+
+3. 启动历史服务器：systemctl start hadoop-historyserver
+查看运行状态：systemctl status hadoop-historyserver
+
+查看 Java 进程：jps
+应该能看到：JobHistoryServer
+检查端口是否监听ss -lntp | grep -E '19888|10020'
+正常情况下应该能看到：
+- 19888：HistoryServer Web 页面
+- 10020：HistoryServer RPC 通信
+
+直接测试历史服务器
+在 Windows 浏览器中直接输入：http://192.168.79.10:19888/jobhistory
+如果能打开，说明历史服务器本身正常，接下来就要检查 YARN 页面生成的 History 链接地址是否正确。
+
+
+
+
+第三个问题：yarn logs -applicationId application_1795529787725_0001  应用ID看不到日志信息，报错如下： 
+File /tmp/logs/dsj_admin/bucket-logs-tfile/0001/application_1795529787725_0001 does not exist.
+Can not find any log file matching the pattern: [ALL] for the application: application_1795529787725_0001
+Can not find the logs for the application: application_1795529787725_0001 with the appOwner: dsj_admin
+
+YARN 日志有两个容易混淆的概念：
+1. Container 本地日志：保存在运行任务的 NodeManager 节点上。
+2. 聚合日志（Log Aggregation）：Container 执行结束后，由 NodeManager 将日志上传到配置的日志聚合目录，供 yarn logs 查询。
+你的命令：yarn logs -applicationId application_1795529787725_0001 默认需要能够找到对应的聚合日志。
+如果日志聚合没有开启、日志尚未上传、日志目录配置不一致，或者日志已经被清理，就可能出现你现在的提示。
+
+那就基本找到一个重要线索了：你的 yarn-site.xml 中没有配置这三个日志聚合参数。这意味着目前不能确认 YARN 已经开启日志聚合。我们先补充配置。
+修改 master 的 yarn-site.xml
+vi $HADOOP_HOME/etc/hadoop/yarn-site.xml
+在 </configuration> 之前添加：
+
+<!-- 开启 YARN 日志聚合 -->
+<property>
+    <name>yarn.log-aggregation-enable</name>
+    <value>true</value>
+</property>
+
+<!-- 日志聚合上传到 HDFS 的目录 -->
+<property>
+    <name>yarn.nodemanager.remote-app-log-dir</name>
+    <value>/tmp/logs</value>
+</property>
+
+<!-- 日志聚合目录后缀 -->
+<property>
+    <name>yarn.nodemanager.remote-app-log-dir-suffix</name>
+    <value>bucket-logs-tfile</value>
+</property>
+
+
+同步配置到 worker1、worker2
+在 master 执行：
+scp $HADOOP_HOME/etc/hadoop/yarn-site.xml \
+worker1:$HADOOP_HOME/etc/hadoop/yarn-site.xml
+
+scp $HADOOP_HOME/etc/hadoop/yarn-site.xml \
+worker2:$HADOOP_HOME/etc/hadoop/yarn-site.xml
+
+注意：确保三台机器的 Hadoop 安装路径一致。
+
+
+

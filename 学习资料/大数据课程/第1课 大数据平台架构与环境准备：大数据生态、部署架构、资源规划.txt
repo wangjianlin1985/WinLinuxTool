@@ -1,0 +1,368 @@
+企业级大数据平台部署与运维课程（30课）
+(第1课 · 正式开课) (架构设计) (环境规划)
+
+本课主题：大数据平台架构与环境准备
+这次我们正式开始学习企业级大数据平台的部署与运维。
+前面你已经完成了 Kubernetes 30 课的学习，并且搭建了 Rocky Linux 9.8 + Kubernetes 三节点集群。接下来我们把学习范围扩展到企业大数据平台。
+
+这套课程不是单纯教你安装 Hadoop，而是希望最终能够具备以下能力：
+    理解企业大数据平台的整体架构。
+    独立部署 Hadoop、Spark、Hive、Kafka 等核心组件。
+    掌握大数据集群的安装、配置、启动和停止。
+    掌握数据存储、数据计算、数据分析和数据查询。
+    掌握集群监控、日志分析、故障排查和性能优化。
+    了解传统大数据平台与 Kubernetes 云原生大数据平台的结合方式。
+
+一、认识企业级大数据平台
+1. 什么是大数据平台？
+我们先举一个企业实际场景。
+假设一家电商公司，每天产生以下数据：
+数据来源		每天产生的数据
+用户访问日志	500GB
+商品浏览记录	300GB
+订单交易数据	100GB
+支付记录		50GB
+物流数据		200GB
+其他业务数据	300GB
+合计		1.45TB
+
+这些数据需要完成：
+    数据采集：把不同业务系统的数据收集起来。
+    数据存储：保存海量数据。
+    数据清洗：删除无效数据、修正错误数据。
+    数据计算：统计销售额、用户行为、商品销量。
+    数据分析：分析用户购买习惯。
+    数据展示：通过报表展示分析结果。
+传统单台服务器很难经济、高效地处理这样的数据规模。
+因此企业需要建立一个大数据平台。
+
+2. 大数据平台的核心组成
+一个比较典型的企业大数据技术栈如下：
+企业大数据平台架构
+数据应用层
+BI报表 · 数据可视化 · 数据分析 · 业务系统
+
+数据查询与分析层
+Hive · Trino · Spark SQL
+
+数据计算层
+Apache Spark · Hadoop MapReduce
+
+数据存储层
+HDFS · HBase · 对象存储 · Iceberg
+
+数据采集与消息传输层
+Kafka · Flume · Debezium · Flink CDC
+
+基础设施层
+Linux · 网络 · 存储 · Docker · Kubernetes
+
+注意：这是逻辑分层，不代表所有企业都必须安装全部组件。
+
+3. 认识主要大数据组件
+这一部分非常重要。以后我们会逐个安装、配置和实战。
+组件		主要用途		必须掌握程度
+Hadoop HDFS	分布式文件存储	核心
+Hadoop YARN	集群资源调度	核心
+MapReduce	分布式批处理计算	了解原理
+Spark		分布式内存计算	核心
+Hive		SQL数据仓库	核心
+Kafka		分布式消息队列	核心
+Flink		实时流式计算	核心
+HBase		分布式NoSQL数据库	进阶
+ZooKeeper	分布式协调服务	进阶
+Trino		分布式SQL查询引擎	进阶
+Iceberg		数据湖表格式	进阶
+
+这里需要纠正一个容易产生的误解：
+Hadoop 并没有过时，但企业大数据架构已经不再等于 Hadoop。
+例如：
+    Hadoop HDFS：负责分布式存储。
+    Spark：负责批量数据计算。
+    Flink：负责实时数据处理。
+    Kafka：负责数据传输。
+    Hive：提供数据仓库和 SQL 查询能力。
+    Iceberg：帮助建设现代数据湖。
+    Trino：支持跨数据源 SQL 查询。
+现代企业通常根据业务需求组合这些技术，而不是安装一个 Hadoop 就解决所有问题。
+
+二、企业大数据平台部署架构
+这是本课程非常重要的内容。
+
+企业大数据平台一般有三种部署方式。
+1. 传统物理机或虚拟机部署
+这是传统 Hadoop 集群最经典的部署模式。
+例如：
+服务器	部署组件
+master01	NameNode、ResourceManager、ZooKeeper
+master02	Standby NameNode、备用服务
+worker01	DataNode、NodeManager
+worker02	DataNode、NodeManager
+worker03	DataNode、NodeManager
+
+这种架构的特点：
+    各个组件直接安装在 Linux 系统中。
+    使用 systemd、Shell 脚本管理服务。
+    通过主机名和 IP 地址进行集群通信。
+    数据通常存储在本地磁盘。
+    适合学习 Hadoop 的底层运行原理。
+这是我们学习传统 Hadoop 集群部署的主要方式。
+
+2. Docker 容器化部署
+这种方式将大数据组件封装为容器。
+例如：
+    Hadoop NameNode 容器。
+    Hadoop DataNode 容器。
+    Kafka Broker 容器。
+    ZooKeeper 容器。
+    Spark 服务容器。
+优点：
+    环境隔离。
+    部署方便。
+    版本管理简单。
+    适合开发测试。
+缺点：
+    持久化存储和网络配置需要认真规划。
+    多节点容器管理复杂。
+    不能因为使用容器就忽略数据可靠性。
+
+3. Kubernetes 云原生部署
+这就是你前面学习的 Kubernetes 与大数据平台结合的方向。
+例如：
+大数据组件	Kubernetes 部署形式
+Spark	Spark on Kubernetes
+Flink	Flink Kubernetes Operator
+Kafka	Strimzi Operator
+Hive	Kubernetes Deployment 等
+Trino	Kubernetes Deployment
+HDFS	StatefulSet 或专用集群部署
+
+Kubernetes 可以管理：
+    Pod 生命周期。
+    服务发现。
+    资源调度。
+    自动重启。
+    服务扩缩容。
+    配置和密钥。
+
+但是要特别注意：
+并不是所有大数据组件都应该直接放进 Kubernetes。
+例如 HDFS 对本地磁盘、数据副本、节点故障恢复有特殊要求。生产环境需要仔细评估存储架构，不能简单地把传统虚拟机部署方式原封不动地搬进 Kubernetes。
+
+4. 三种架构如何选择？
+部署模式		适合场景		本课程用途
+Linux直接部署	传统企业大数据集群	重点学习
+Docker部署	开发测试、快速验证	实践
+Kubernetes部署	云原生大数据平台	重点进阶
+
+我的建议是：先学会在 Rocky Linux 上部署传统 Hadoop 集群，再学习 Docker 容器化，最后学习 Kubernetes 云原生部署。
+这样你不仅知道如何使用组件，还能理解它们底层的运行机制。
+
+三、本课程实验环境规划
+现在进入实操规划。
+我们不准备一开始就部署十几台服务器，而是先建立一个能够运行核心大数据组件的实验集群。
+1. 硬件资源规划
+你的主机配置：
+硬件	配置
+CPU	i7-7700HQ，4核8线程
+内存	32GB
+显卡	GTX 1050 4GB
+NVMe	512GB
+SATA SSD	1TB
+虚拟化软件	VMware Workstation 17 Pro
+
+这套配置可以完成 Hadoop、Spark、Hive、Kafka 等组件的学习和小规模集群实验。
+但它不能模拟真正企业级的大规模生产集群。
+
+2. 建议建立三台大数据虚拟机
+我们先规划以下架构：
+大数据实验集群拓扑
+bigdata-master
+(管理节点)
+NameNode · ResourceManager · Hive Metastore
+4 vCPU / 6GB RAM
+
+bigdata-worker01
+(工作节点)
+DataNode
+NodeManager
+
+4 vCPU / 6GB
+bigdata-worker02
+(工作节点)
+DataNode
+NodeManager
+
+4 vCPU / 6GB
+三台机器组成分布式大数据集群
+
+后续增加 Kafka、Spark、Flink、Trino 等服务
+
+推荐虚拟机配置：
+配置项目	Master	Worker01	Worker02
+CPU	4核	4核	4核
+内存	6GB	6GB	6GB
+系统磁盘	60GB	60GB	60GB
+数据磁盘	预留	100GB	100GB
+操作系统	Rocky 9.8	Rocky 9.8	Rocky 9.8
+
+(资源提醒)
+三台机器总共分配18GB内存，已经比较接近你这台32GB主机适合长期运行的实验规模。
+你之前的 Kubernetes 集群也占用虚拟机资源，所以建议分阶段运行：
+    学习大数据时，暂时关闭或挂起 Kubernetes 虚拟机。
+    学习 Kubernetes 大数据部署时，再切换回来。
+    不要一开始同时运行两个完整集群。
+后续如果资源不足，我们可以先采用单机伪分布式架构完成基础组件学习。
+
+3. 网络规划
+使用 VMware VMnet8 NAT 网络。
+你之前的 Kubernetes 实验网络使用的是 192.168.79.0/24，大数据实验也可以沿用这个网段，但必须检查 IP 是否冲突。
+建议规划：
+主机名	IP地址
+bigdata-master	192.168.79.150
+bigdata-worker01	192.168.79.151
+bigdata-worker02	192.168.79.152
+以上地址是建议值，正式配置前要确认没有被其他设备使用。
+
+主机名解析后续配置为：
+192.168.79.150 bigdata-master
+192.168.79.151 bigdata-worker01
+192.168.79.152 bigdata-worker02
+
+三台机器必须满足：
+    能够相互 Ping 通。
+    能够通过主机名相互访问。
+    SSH 能够正常连接。
+    时间保持同步。
+    节点之间能够正常通信。
+
+4. 操作系统环境要求
+我们统一使用：
+Rocky Linux 9.8
+与之前 Kubernetes 实验环境保持一致
+后续需要准备的基础工具：
+软件	用途
+OpenSSH	远程管理
+Java JDK	Hadoop、Spark 等运行环境
+Python 3	数据处理及脚本
+rsync	文件同步
+chrony	时间同步
+vim	配置文件编辑
+wget / curl	下载软件
+tar	解压安装包
+
+特别注意：
+大数据组件对 Java 版本有要求，不能所有组件都随便使用同一个最新版 JDK。后续会按照具体组件的官方兼容矩阵确定版本。
+
+四、企业大数据平台的资源规划原则
+这一部分是企业运维人员必须掌握的知识。
+部署大数据集群，不是简单地给服务器分配 CPU 和内存就结束了。
+需要考虑四个方面。
+1. CPU 资源
+CPU 主要用于：
+    Spark 数据计算。
+    Hadoop MapReduce 计算。
+    Flink 流式处理。
+    Hive SQL 执行。
+数据量越大，通常需要越多的计算资源，但也需要结合并行度、任务类型和磁盘吞吐量分析。
+
+2. 内存资源
+内存对大数据平台非常重要。
+例如 Spark：
+spark.executor.memory=2g
+spark.executor.cores=2
+代表每个 Executor 使用2GB内存和2个CPU核心。
+如果集群只有8GB内存，却配置了多个大内存 Executor，就可能发生内存不足、任务失败甚至 OOM。
+
+3. 磁盘资源
+大数据平台通常有大量数据需要存储。
+HDFS 采用数据块和副本机制。
+例如：
+假设有一个1GB文件，副本数设置为3：
+1GB×3=3GB
+1GB×3=3GB
+理论上需要3GB的分布式存储空间（不考虑元数据和其他开销）。
+这就是为什么企业 Hadoop 集群通常需要大量磁盘。
+
+生产环境还需要关注：
+    磁盘 IOPS。
+    顺序读写吞吐量。
+    磁盘故障。
+    数据副本。
+    磁盘使用率。
+    数据恢复能力。
+
+4. 网络资源
+大数据集群内部会发生大量网络传输。
+例如：
+    DataNode 之间的数据复制。
+    Spark Executor 之间的数据 Shuffle。
+    Kafka Broker 之间的数据同步。
+    Flink 节点之间的数据传输。
+生产环境通常需要考虑10GbE甚至更高的网络带宽。
+
+五、我们最终要建设什么样的平台？
+本课程结束时，希望你能够独立完成以下架构：
+目标技术栈：
+技术领域		学习组件
+Linux基础设施	Rocky Linux
+分布式存储	Hadoop HDFS
+资源管理		Hadoop YARN
+分布式计算	Spark
+数据仓库		Hive
+消息队列		Kafka
+流式计算		Flink
+NoSQL数据库	HBase
+SQL查询		Trino
+数据湖		Iceberg
+协调服务		ZooKeeper
+容器化		Docker
+云原生部署	Kubernetes
+监控		Prometheus + Grafana
+
+这些组件会按照依赖关系和实际用途分阶段学习，不会一开始全部安装。
+
+六、本课实验与课后练习
+这一课先不急着安装 Hadoop。
+我们先完成环境规划。
+实验任务1：确认本机资源
+Windows PowerShell 执行：systeminfo
+查看 CPU、内存和操作系统信息。
+
+实验任务2：确认 VMware 网络
+打开 VMware：编辑 → 虚拟网络编辑器 → VMnet8
+确认：
+    NAT 模式。
+    子网地址。
+    子网掩码。
+    NAT 网关。
+
+实验任务3：规划三台虚拟机
+先不必创建，确定：
+    Master 主机配置。
+    Worker01 主机配置。
+    Worker02 主机配置。
+    IP 地址规划。
+    磁盘规划。
+
+实验任务4：理解三个问题
+    Hadoop HDFS 和普通 Linux 文件系统有什么区别？
+    Spark 和 Hadoop MapReduce 有什么区别？
+    为什么大数据平台需要多台服务器？
+
+七、本课知识验收
+七、本课知识验收 后面的呢？
+后面还有完整的 30课课程内容，刚才展示的只是第1课的知识验收，不是整套课程结束。
+我们按照30课的顺序逐课学习，每一课都包含：
+    理论知识讲解。
+    架构原理分析。
+    软件安装与配置。
+    Linux 实际操作命令。
+    配置文件详细说明。
+    启动、停止与验证。
+    故障排查与运维实战。
+    本课知识验收。
+    下一课学习目标。
+30课全部学完后，还会进行一次综合项目验收。
+
+后续不会只讲理论，也不会为了赶进度省略实际部署步骤。每个组件都要真正安装运行，并验证运行结果。
