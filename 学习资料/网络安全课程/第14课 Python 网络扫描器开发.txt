@@ -1,0 +1,752 @@
+第14课：Python 网络扫描器开发
+网络安全黑客课程
+ 实战编程
+ 第14课
+
+
+本节课正式进入 Python 网络安全工具开发阶段。
+
+前面我们学习了 Nmap 网络扫描、TCP/IP 协议、端口安全和 Socket 网络通信。
+
+今天我们要做一件更有意思的事情：
+
+自己使用 Python 开发一个简易版 Nmap 网络扫描器！
+
+以后你不仅会使用 Kali Linux 中的安全工具，还能自己编写网络安全工具。
+一、本节课学习目标
+本节课主要掌握以下内容：
+知识点	学习内容
+TCP 端口检测	判断目标端口是否开放
+Socket 编程	使用 Python 建立 TCP 连接
+并发扫描	使用多线程提高扫描速度
+服务识别	根据端口和响应判断服务
+Banner 获取	获取目标服务返回的信息
+扫描器开发	完成一个简易网络扫描器
+
+最终实现：
+Python 网络扫描器
+
+输入目标 IP：192.168.79.21
+
+扫描结果：
+
+22/tcp    OPEN    SSH
+80/tcp    OPEN    HTTP
+139/tcp   CLOSED
+445/tcp   OPEN    SMB
+3306/tcp  CLOSED
+
+扫描完成！
+
+
+这里我们使用自己的 Kali Linux 和 Ubuntu 靶机进行实验。
+
+二、网络扫描器的基本原理
+首先理解一个问题：
+
+Nmap 是如何判断一个端口是否开放的？
+
+假设目标服务器 IP：
+192.168.79.21
+
+
+我们想检测它的 22 端口。
+
+Python 可以主动向目标服务器发起 TCP 连接。
+本机 Kali Linux
+192.168.79.20
+       |
+       | TCP SYN / 连接请求
+       |
+       v
+Ubuntu 靶机
+192.168.79.21
+22 端口
+
+
+根据连接结果，可以判断端口状态。
+1. 端口开放
+如果目标服务器的 22 端口开放：
+Kali Linux              Ubuntu
+
+    SYN  ------------->
+
+        <-------------  SYN + ACK
+
+    ACK  ------------->
+
+       TCP 连接成功
+
+
+说明：
+22/tcp OPEN
+
+
+2. 端口关闭
+如果目标服务器的 3306 端口关闭：
+Kali Linux              Ubuntu
+
+    SYN  ------------->
+
+        <-------------  RST + ACK
+
+
+说明目标端口没有监听服务，或者连接被拒绝：
+3306/tcp CLOSED
+
+
+3. 端口过滤
+如果目标服务器防火墙直接丢弃数据包：
+Kali Linux              Ubuntu
+
+    SYN  ------------->
+
+        X
+
+    等待超时……
+
+
+可能是：
+3306/tcp FILTERED
+
+
+注意：仅凭一次连接超时，不能百分之百确定是防火墙过滤，也可能是网络故障或目标主机没有响应。
+
+三、Python Socket 基础
+在开发扫描器之前，我们先认识 Python 的 Socket 模块。
+
+Socket 是 Python 提供的网络通信接口。
+
+导入模块：
+import socket
+
+
+
+创建 TCP Socket：
+sock = socket.socket(    socket.AF_INET,    socket.SOCK_STREAM)
+
+
+
+这里有两个重要参数。
+
+1. socket.AF_INET
+
+表示使用 IPv4 地址。
+
+例如：
+192.168.79.21
+
+
+2. socket.SOCK_STREAM
+
+表示使用 TCP 流式通信。
+
+常见 Socket 类型：
+参数	说明
+SOCK_STREAM	TCP
+SOCK_DGRAM	UDP
+
+3.1 设置连接超时时间
+sock.settimeout(2)
+
+
+
+表示最多等待 2 秒。
+
+为什么需要设置超时？
+
+因为如果目标端口没有响应，程序可能一直等待。
+3.2 发起 TCP 连接
+sock.connect(("192.168.79.21", 22))
+
+
+
+这里传入一个元组：
+("192.168.79.21", 22)
+
+
+
+第一个参数是目标 IP。
+
+第二个参数是目标端口。
+
+如果连接成功，说明 TCP 连接已经建立。
+
+如果连接失败，Python 会抛出异常。
+
+四、开发第一个 TCP 端口扫描器
+现在开始编写我们的第一个网络扫描程序。
+
+创建文件：
+nano scanner.py
+
+
+输入以下代码：
+import socket# 目标 IPtarget = "192.168.79.21"# 需要扫描的端口ports = [21, 22, 23, 80, 443, 3306, 8080]# 开始扫描for port in ports:    # 创建 TCP Socket    sock = socket.socket(        socket.AF_INET,        socket.SOCK_STREAM    )    # 设置超时时间    sock.settimeout(1)    try:        # 尝试连接目标端口        sock.connect((target, port))        print(f"{port}/tcp OPEN")    except socket.timeout:        print(f"{port}/tcp TIMEOUT")    except ConnectionRefusedError:        print(f"{port}/tcp CLOSED")    except OSError as e:        print(f"{port}/tcp ERROR: {e}")    finally:        # 关闭 Socket        sock.close()
+
+
+
+运行：
+python3 scanner.py
+
+
+可能输出：
+21/tcp CLOSED
+22/tcp OPEN
+23/tcp CLOSED
+80/tcp OPEN
+443/tcp CLOSED
+3306/tcp CLOSED
+8080/tcp CLOSED
+
+
+实际结果取决于你的 Ubuntu 靶机启动了哪些服务。
+4.1 重点理解 connect()
+我们再看一下：
+sock.connect((target, port))
+
+
+
+它相当于告诉操作系统：
+请连接：
+
+目标 IP：192.168.79.21
+目标端口：22
+
+
+操作系统会负责 TCP 握手过程。
+
+如果握手成功，connect() 正常返回。
+
+如果目标拒绝连接，就会产生 ConnectionRefusedError。
+
+因此，我们可以利用异常来判断端口状态。
+4.2 为什么要 finally？
+finally:    sock.close()
+
+
+
+不管连接成功还是失败，都关闭 Socket。
+
+如果扫描大量端口却不关闭 Socket，可能造成文件描述符耗尽等问题。
+
+五、开发完整端口扫描器
+刚才我们只扫描了几个指定端口。
+
+真正的扫描器需要支持端口范围。
+
+例如：
+扫描 1 - 1024 端口
+
+
+修改代码：
+import sockettarget = "192.168.79.21"start_port = 1end_port = 1024print(f"开始扫描目标：{target}")for port in range(start_port, end_port + 1):    sock = socket.socket(        socket.AF_INET,        socket.SOCK_STREAM    )    sock.settimeout(0.5)    try:        sock.connect((target, port))        print(f"[+] {port}/tcp OPEN")    except (socket.timeout, ConnectionRefusedError):        pass    except OSError:        pass    finally:        sock.close()print("扫描完成！")
+
+
+
+这里有一个 Python 知识点：
+range(1, 1025)
+
+
+
+实际产生：
+1
+2
+3
+...
+1023
+1024
+
+
+因为 Python 的 range() 不包含结束值。
+
+思考：
+
+如果扫描 1 到 65535 端口，需要创建 65535 个 Socket。
+
+如果每个端口最多等待 0.5 秒，最坏情况下会耗费很长时间。
+
+有没有办法提高速度？
+
+这就涉及下一节。
+
+六、多线程并发扫描
+这是本节课非常重要的内容。
+
+Python 可以使用 threading 模块创建多个线程。
+
+导入：
+import threading
+
+
+
+6.1 什么是多线程？
+假设需要扫描 100 个端口。
+
+单线程：
+主线程
+  |
+  +---- 扫描端口 1
+  |
+  +---- 扫描端口 2
+  |
+  +---- 扫描端口 3
+  |
+  +---- 扫描端口 4
+  |
+  +---- ...
+
+
+多线程：
+主线程
+  |
+  +---- 线程1：扫描端口 1
+  |
+  +---- 线程2：扫描端口 2
+  |
+  +---- 线程3：扫描端口 3
+  |
+  +---- 线程4：扫描端口 4
+  |
+  +---- ...
+
+
+这样多个线程可以同时等待不同端口的网络响应。
+
+特别适合网络扫描这种 I/O 密集型任务。
+6.2 编写多线程扫描器
+创建：
+nano scanner_thread.py
+
+
+完整代码：
+import socketimport threadingtarget = "192.168.79.21"# 扫描单个端口def scan_port(port):    sock = socket.socket(        socket.AF_INET,        socket.SOCK_STREAM    )    sock.settimeout(1)    try:        sock.connect((target, port))        print(f"[+] {port}/tcp OPEN")    except (socket.timeout, ConnectionRefusedError):        pass    except OSError:        pass    finally:        sock.close()# 创建线程for port in range(1, 1025):    thread = threading.Thread(        target=scan_port,        args=(port,)    )    thread.start()print("扫描任务已提交！")
+
+
+
+运行：
+python3 scanner_thread.py
+
+
+你会发现扫描速度明显提高。
+
+但是，这个版本存在一个问题：
+
+它会一次性创建大量线程。
+
+如果扫描 65535 个端口，就可能创建 65535 个线程。
+
+这不是合理的设计。
+
+七、使用线程池限制并发数量
+企业级程序通常不会无限制创建线程。
+
+Python 提供了：
+from concurrent.futures import ThreadPoolExecutor
+
+
+
+使用线程池管理线程。
+
+修改代码：
+import socketfrom concurrent.futures import ThreadPoolExecutortarget = "192.168.79.21"def scan_port(port):    sock = socket.socket(        socket.AF_INET,        socket.SOCK_STREAM    )    sock.settimeout(1)    try:        sock.connect((target, port))        print(f"[+] {port}/tcp OPEN")    except (socket.timeout, ConnectionRefusedError):        pass    except OSError:        pass    finally:        sock.close()# 最大并发线程数with ThreadPoolExecutor(max_workers=100) as executor:    executor.map(scan_port, range(1, 1025))print("扫描完成！")
+
+
+
+重点：
+max_workers=100
+
+
+
+表示线程池最多同时使用 100 个工作线程。
+
+注意：100 不是固定最佳值。实际并发数需要结合机器性能、网络环境和实验目标调整。
+重点掌握
+这段代码是我们后面开发网络安全工具时经常使用的并发编程方式。
+
+八、服务识别与 Banner 获取
+现在我们已经能够判断端口是否开放。
+
+但是还有一个问题：
+
+如果 22 端口开放，我们如何知道它运行的是 OpenSSH？
+
+如果 80 端口开放，我们如何知道它运行的是 Apache 还是 Nginx？
+
+这就涉及服务识别。
+8.1 什么是 Banner？
+Banner 是网络服务向客户端返回的标识信息。
+
+例如 SSH 服务可能返回：
+SSH-2.0-OpenSSH_9.2p1
+
+
+HTTP 服务可能返回：
+HTTP/1.1 200 OK
+Server: nginx
+
+
+这些信息可以帮助我们识别目标服务。
+8.2 Python 获取 SSH Banner
+编写代码：
+import sockettarget = "192.168.79.21"port = 22sock = socket.socket(    socket.AF_INET,    socket.SOCK_STREAM)sock.settimeout(3)try:    sock.connect((target, port))    banner = sock.recv(1024)    print("服务信息：")    print(banner.decode(errors="replace"))except Exception as e:    print("连接失败：", e)finally:    sock.close()
+
+
+
+运行后可能得到：
+服务信息：
+
+SSH-2.0-OpenSSH_9.2p1 Ubuntu-2ubuntu2
+
+
+这里：
+sock.recv(1024)
+
+
+
+表示接收最多 1024 字节的数据。
+banner.decode()
+
+
+
+将字节数据转换成字符串。
+8.3 获取 HTTP 服务信息
+HTTP 服务一般需要我们主动发送 HTTP 请求。
+import sockettarget = "192.168.79.21"port = 80sock = socket.socket(    socket.AF_INET,    socket.SOCK_STREAM)sock.settimeout(3)try:    sock.connect((target, port))    request = (        "HEAD / HTTP/1.1\r\n"        "Host: 192.168.79.21\r\n"        "Connection: close\r\n"        "\r\n"    )    sock.sendall(request.encode())    response = sock.recv(4096)    print(response.decode(errors="replace"))except Exception as e:    print("请求失败：", e)finally:    sock.close()
+
+
+
+可能返回：
+HTTP/1.1 200 OK
+Server: nginx/1.24.0
+Content-Type: text/html
+
+
+这样就可以初步判断目标运行的是 Nginx。
+
+注意：部分服务不会主动返回 Banner，部分服务还会隐藏或伪装版本信息，因此 Banner 识别并不总是准确。
+
+九、综合实战：开发自己的 Python 网络扫描器
+现在把前面学到的内容整合起来。
+
+我们的目标是开发一个具备以下功能的扫描器：
+1. 输入目标 IP。
+2. 自定义扫描端口范围。
+3. 使用线程池并发扫描。
+4. 判断端口是否开放。
+5. 识别常见服务。
+6. 获取部分服务 Banner。
+创建文件：
+nano my_scanner.py
+
+
+输入完整代码：
+                    "    Banner:",                    banner.decode(errors="replace").strip()                )            except socket.timeout:                pass        return port    except (socket.timeout, ConnectionRefusedError):        return None    except OSError:        return None    finally:        sock.close()# 主程序def main():    target = input("请输入目标 IP：")    start_port = int(input("起始端口："))    end_port = int(input("结束端口："))    print("\n开始扫描……\n")    open_ports = []    with ThreadPoolExecutor(max_workers=100) as executor:        results = executor.map(            lambda p: scan_port(target, p),            range(start_port, end_port + 1)        )        for result in results:            if result is not None:                open_ports.append(result)    print("\n========== 扫描结果 ==========")    if open_ports:        for port in sorted(open_ports):            print(                f"{port}/tcp OPEN "                f"{SERVICES.get(port, 'UNKNOWN')}"            )    else:        print("没有发现开放端口")    print("\n扫描完成！")if __name__ == "__main__":    main()
+
+
+
+运行：
+python3 my_scanner.py
+
+
+输入：
+请输入目标 IP：192.168.79.21
+
+起始端口：1
+
+结束端口：1024
+
+
+可能得到：
+开始扫描……
+
+[+] 22/tcp OPEN Service: SSH
+    Banner: SSH-2.0-OpenSSH_9.2p1
+
+[+] 80/tcp OPEN Service: HTTP
+
+========== 扫描结果 ==========
+
+22/tcp OPEN SSH
+80/tcp OPEN HTTP
+
+扫描完成！
+
+
+至此，你已经完成了一个简易 Python TCP 网络扫描器。
+
+注意：这里的服务名称是根据常见端口号推测的，不代表已经确认实际服务类型；完整服务识别还需要结合协议交互和 Banner 分析。
+
+十、Kali Linux 中的工具与 Python 扫描器对比
+我们之前学习过 Nmap。
+
+现在对比一下两者：
+功能	Nmap	当前 Python 扫描器
+TCP 端口扫描	支持	支持
+并发扫描	支持	支持
+服务版本识别	强大	基础
+操作系统识别	支持	暂不支持
+UDP 扫描	支持	暂不支持
+SYN 半开放扫描	支持	暂不支持
+NSE 脚本	支持	暂不支持
+
+例如，使用 Nmap：
+nmap -sV 192.168.79.21
+
+
+这里：
+- -sV：探测服务版本。
+- 192.168.79.21：目标 IP。
+Python 扫描器是为了帮助你理解底层原理，不是为了完全替代 Nmap。
+
+十一、Kali Linux 网络扫描工具补充
+本节课可以开始熟悉以下 Kali 工具：
+
+
+
+
+
+
+
+
+
+
+1. Nmap
+
+主机发现、端口扫描、服务识别、操作系统探测。
+nmap -sV 192.168.79.21
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+2. Netcat（nc）
+
+TCP/UDP 连接测试、端口监听、网络数据传输。
+nc -vz 192.168.79.21 22
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+3. Masscan
+
+高速大规模端口扫描工具，后续学习。
+masscan --version
+
+
+
+
+
+
+十二、本节课实验任务
+使用你目前的 VMware 网络安全实验环境完成下面的任务。
+
+实验环境：
+虚拟机	IP 地址	用途
+Kali Linux	192.168.79.20	扫描机
+Ubuntu 靶机	192.168.79.21	被扫描目标
+
+实验一：检测 SSH 端口
+在 Kali 中运行：
+nc -vz 192.168.79.21 22
+
+
+观察 SSH 端口是否开放。
+实验二：检测 HTTP 端口
+在 Ubuntu 靶机上安装并启动 Nginx：
+sudo apt update
+
+sudo apt install nginx -y
+
+sudo systemctl enable --now nginx
+
+
+回到 Kali：
+nc -vz 192.168.79.21 80
+
+
+实验三：使用 Python 扫描器
+完成以下操作：
+- 扫描 Ubuntu 的 1～1024 端口。
+- 找出开放的端口。
+- 识别 SSH 和 HTTP 服务。
+- 获取 SSH Banner。
+- 对比 Nmap 的扫描结果。
+实验四：测试并发性能
+分别使用：
+max_workers=10
+
+
+
+max_workers=50
+
+
+
+max_workers=100
+
+
+
+比较三种配置的扫描耗时。
+
+十三、本节课知识总结
+今天我们掌握了：
+知识点	掌握情况
+Python Socket	TCP 网络连接
+connect()	发起 TCP 连接
+settimeout()	设置连接超时
+TCP 端口扫描	判断开放端口
+threading	多线程编程
+ThreadPoolExecutor	线程池并发
+recv()	接收网络数据
+sendall()	发送网络数据
+Banner	服务信息识别
+
+最重要的是理解这条技术路线：
+Python Socket
+
+底层网络通信
+
+TCP 端口扫描
+
+判断端口开放状态
+
+多线程并发
+
+提升扫描效率
+
+Banner 与服务识别
+
+识别目标网络服务
+
+完整 Python 网络扫描器
+
+综合实战项目
+
+
+
+十四、本节课练习题
+第14课课后测试
+5/5 已作答
+
+1. Python 中哪个参数表示使用 TCP Socket？
+
+A. socket.AF_INET
+
+B. socket.SOCK_STREAM
+
+C. socket.SOCK_DGRAM
+
+D. socket.IPPROTO_IP
+
+回答正确
+正确答案：B
+
+SOCK_STREAM 表示 TCP 流式通信。
+
+
+
+2. connect() 连接目标端口成功，通常说明什么？
+
+A. 目标端口开放并接受了 TCP 连接
+
+B. 目标端口一定运行 SSH
+
+C. 目标服务器没有防火墙
+
+D. 目标端口一定是 HTTP
+
+回答正确
+正确答案：A
+
+TCP connect 成功说明连接建立，但不能单凭这一点确定具体服务。
+
+
+
+3. ThreadPoolExecutor(max_workers=100) 表示什么？
+
+A. 扫描 100 个 IP
+
+B. 最多使用 100 个工作线程
+
+C. 扫描 100 个端口
+
+D. 等待 100 秒
+
+回答正确
+正确答案：B
+
+max_workers 限制线程池同时使用的工作线程数量。
+
+
+
+4. sock.recv(1024) 的作用是什么？
+
+A. 发送 1024 字节
+
+B. 关闭 Socket
+
+C. 接收最多 1024 字节数据
+
+D. 设置超时时间
+
+回答正确
+正确答案：C
+
+recv() 用于接收网络数据，参数指定本次最多接收的字节数。
+
+
+
+5. SSH 服务最常见的默认 TCP 端口是什么？
+
+A. 21
+
+B. 22
+
+C. 80
+
+D. 443
+
+回答正确
+正确答案：B
+
+SSH 默认使用 TCP 22 端口。
+
+
+100 分
+重新答题
+
+下一课预告
+第15课
+Python Web 安全与漏洞检测开发
+主要学习内容：
+- HTTP 请求与响应分析
+- Python Requests 模块
+- Web 目录扫描
+- 网站指纹识别
+- 常见 Web 安全漏洞检测
+- SQL 注入原理与安全检测
+- XSS 漏洞原理与检测
+实战目标： 使用 Python 开发一个简易 Web 安全检测工具。
+
+课程提醒： 后面还会专门安排 Kali Linux 工具实战课程，包括 Nmap、Metasploit、Burp Suite、Hydra、John the Ripper、SQLmap 等，不会只停留在 Python 编程层面。所有扫描和漏洞测试都在自己的实验靶场或获得授权的目标上进行。

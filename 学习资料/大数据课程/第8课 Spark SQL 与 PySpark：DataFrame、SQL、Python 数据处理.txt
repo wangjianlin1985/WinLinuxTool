@@ -1,0 +1,817 @@
+第8课：Spark SQL 与 PySpark —— DataFrame、SQL、Python 数据处理
+本节课开始进入 Spark 最重要的数据处理功能。
+
+前面第6课学习了 Spark 的基础架构，第7课完成了 Spark Standalone 集群部署，认识了 Master、Worker、Driver、Executor 以及任务调度。
+
+从本节课开始，我们要真正使用 Spark 处理数据。
+
+本课核心目标：学会使用 Python 编写 Spark 程序，通过 DataFrame API 和 Spark SQL 对分布式数据进行查询、过滤、统计、关联和分析。
+本课学习路线
+1. Spark SQL 基础
+   
+   理解 Spark SQL、DataFrame、Dataset 之间的关系。
+2. PySpark 环境准备
+   
+   安装 Python、PySpark，配置运行环境。
+3. DataFrame 数据处理
+   
+   读取 CSV、JSON、Parquet，进行数据过滤和转换。
+4. Spark SQL 查询
+   
+   注册临时视图，使用 SQL 进行查询和统计。
+5. PySpark 综合实战
+   
+   使用 Python 完成销售数据分析。
+6. Spark 集群运行
+   
+   将 Python 程序提交到 Standalone 集群，由 Executor 分布式执行。
+7. 知识验收
+   
+   完成数据分析任务，掌握实际开发流程。
+
+
+一、Spark SQL 是什么？
+Spark SQL 是 Apache Spark 提供的结构化数据处理模块。
+
+它可以让我们使用 SQL 语句或者 Python、Scala 等编程语言处理大规模数据。
+
+例如，假设企业有一张销售数据表：
+id	name	department	amount
+1	张三	IT	8000
+2	李四	HR	6000
+3	王五	IT	12000
+4	赵六	Sales	9000
+5	钱七	HR	7000
+
+我们想统计每个部门的销售金额。
+
+传统 SQL 可以这样写：
+SELECT department, SUM(amount)
+FROM sales
+GROUP BY department;
+
+
+Spark SQL 也支持类似的语法。
+
+区别在于：当数据量很大时，Spark 可以把数据分布在多个 Worker 节点上，由多个 Executor 并行处理。
+
+
+
+
+
+
+
+
+medium.com
+
+
+Spark SQL 的核心优势
+1. 支持 SQL 查询，不需要所有数据处理都写 Python。
+2. 支持分布式计算，可以处理海量数据。
+3. 支持 CSV、JSON、Parquet、ORC 等数据格式。
+4. 可以与 Hive、HDFS、Hadoop 等大数据组件配合。
+5. 可以通过 Python API 进行数据清洗、转换和统计。
+二、理解 DataFrame、SQL、PySpark
+这三个概念需要分清楚。
+名称	作用	说明
+DataFrame	数据结构	类似关系型数据库中的表
+Spark SQL	查询引擎及 SQL 接口	使用 SQL 处理结构化数据
+PySpark	Python API	使用 Python 操作 Spark
+Executor	执行进程	实际执行分布式计算任务
+
+它们之间的关系：
+Python 程序（PySpark）
+
+编写数据处理逻辑
+
+DataFrame API
+
+filter、select、groupBy
+
+
+Spark SQL
+
+SELECT、JOIN、GROUP BY
+
+
+
+Spark Catalyst 优化器
+
+分析和优化查询执行计划
+
+Driver → Executor
+
+任务分发、分区计算、结果汇总
+
+
+注意：
+- DataFrame API 和 Spark SQL 可以完成很多相同的操作。
+- PySpark 是使用 Python 操作 Spark 的接口。
+- Spark SQL 不等于 MySQL，它能够进行分布式计算。
+- Spark DataFrame 在 Python 中是对 JVM 端 Spark DataFrame 的操作接口，不是普通的 Pandas DataFrame。
+
+三、准备 PySpark 运行环境
+我们继续沿用前面规划的三台 Rocky Linux 大数据实验服务器：
+主机名	IP 地址	角色
+master	192.168.79.10	Spark Master、Driver、Hadoop NameNode
+worker1	192.168.79.11	Spark Worker、Executor、Hadoop DataNode
+worker2	192.168.79.12	Spark Worker、Executor、Hadoop DataNode
+
+本节课采用以下架构：
+
+
+
+
+
+
+
+
+docs.cloud.sdu.dk
+
+
+1. 检查 Spark 集群
+在 master 上执行：
+jps
+
+
+检查 Spark Master：
+systemctl status spark-master
+
+
+如果前面采用的是 Spark 自带脚本部署，也可以执行：
+$SPARK_HOME/sbin/start-master.sh
+
+
+检查 Spark Web UI：
+http://192.168.79.10:8080
+
+
+应该能够看到：
+- Master 状态：ALIVE
+- Worker 数量：2
+- Worker1、Worker2 已注册
+- 可用 CPU 和内存资源
+注意：如果 Master 已经运行，不要重复启动。
+2. 检查 Python 环境
+在三台服务器分别执行：
+python3 --version
+
+
+java -version
+
+
+which python3
+
+
+Spark Worker 节点也必须具备 Python 环境，因为 PySpark 程序会在 Executor 所在节点运行 Python 代码。
+3. 检查 PySpark 是否可用
+在 master 执行：
+pyspark --version
+
+
+再执行：
+spark-submit --version
+
+
+如果命令不存在，先检查：
+echo $SPARK_HOME
+echo $PATH
+
+
+如果已经安装 Spark，但没有配置环境变量，可以根据实际安装目录设置：
+export SPARK_HOME=/usr/local/spark
+export PATH=$PATH:$SPARK_HOME/bin:$SPARK_HOME/sbin
+
+
+这里 /usr/local/spark 是示例目录，使用你第6、7课实际安装的 Spark 路径。
+
+特别注意版本匹配：
+
+不要随意使用 pip install pyspark 安装一个与集群 Spark 不同版本的 PySpark。我们优先使用当前 Spark 安装包自带的 PySpark。
+
+四、创建本课测试数据
+这次我们模拟一个企业销售数据分析场景。
+
+需要准备一个 CSV 文件，后续使用 Spark 读取它。
+
+在 master 执行：
+mkdir -p /data/spark-sql
+cd /data/spark-sql
+
+
+创建销售数据：
+cat > sales.csv <<'EOF'
+id,name,department,city,amount
+1,张三,IT,北京,8000
+2,李四,HR,上海,6000
+3,王五,IT,北京,12000
+4,赵六,Sales,深圳,9000
+5,钱七,HR,上海,7000
+6,孙八,Sales,广州,15000
+7,周九,IT,深圳,11000
+8,吴十,Sales,北京,13000
+9,郑十一,HR,广州,7500
+10,王十二,IT,上海,9500
+EOF
+
+
+检查数据：
+cat sales.csv
+
+
+1. 将数据上传到 HDFS
+为什么要上传 HDFS？
+
+因为我们后面要让多个 Worker 分布式处理数据。
+
+如果 CSV 只放在 master 本地磁盘，其他 Worker 不一定能访问这个文件。
+
+因此，实际集群实验建议将数据放在 HDFS 中。
+hdfs dfs -mkdir -p /data/spark-sql
+
+
+hdfs dfs -put -f /data/spark-sql/sales.csv /data/spark-sql/
+
+
+查看：
+hdfs dfs -ls /data/spark-sql
+
+
+查看内容：
+hdfs dfs -cat /data/spark-sql/sales.csv
+
+
+实验数据准备完成
+
+五、DataFrame 基础操作
+DataFrame 是 Spark SQL 最重要的数据结构之一。
+
+可以把它理解为一张分布式数据表。
+1. 创建第一个 PySpark 程序
+在 master 上创建：
+cd /data/spark-sql
+vim dataframe_demo.py
+
+
+写入以下代码：
+from pyspark.sql import SparkSessionfrom pyspark.sql.functions import col, sum, avg, count# 创建 SparkSessionspark = SparkSession.builder \    .appName("DataFrameDemo") \    .getOrCreate()# 读取 HDFS 中的 CSV 数据df = spark.read \    .option("header", "true") \    .option("inferSchema", "true") \    .csv("hdfs://master:9000/data/spark-sql/sales.csv")# 显示数据print("========== 原始数据 ==========")df.show()# 查看字段结构print("========== 数据结构 ==========")df.printSchema()# 查询指定字段print("========== 查询员工 ==========")df.select("name", "department", "amount").show()# 过滤 IT 部门print("========== IT 部门员工 ==========")df.filter(col("department") == "IT").show()# 查询工资大于 9000 的员工print("========== 工资大于9000 ==========")df.filter(col("amount") > 9000).show()# 按部门统计总金额print("========== 部门金额统计 ==========")df.groupBy("department") \    .agg(        sum("amount").alias("total_amount"),        avg("amount").alias("avg_amount"),        count("*").alias("employee_count")    ).show()# 按金额降序排列print("========== 金额排名 ==========")df.orderBy(col("amount").desc()).show()# 结束 SparkSessionspark.stop()
+
+
+
+2. 理解几个常用方法
+方法	作用
+spark.read.csv()	读取 CSV
+spark.read.json()	读取 JSON
+spark.read.parquet()	读取 Parquet
+show()	显示数据
+printSchema()	查看字段结构
+select()	选择字段
+filter() / where()	条件过滤
+groupBy()	分组
+agg()	聚合统计
+orderBy()	排序
+count()	统计记录数
+withColumn()	新增或修改字段
+drop()	删除字段
+join()	关联数据
+
+3. 运行 PySpark 程序
+先使用本地模式测试：
+spark-submit \
+  --master local[*] \
+  dataframe_demo.py
+
+
+这里：
+- local：本地模式。
+- local[*]：使用本机全部可用 CPU 核心。
+- dataframe_demo.py：Python 程序。
+如果运行成功，就能看到员工数据、IT 部门数据、工资过滤结果和部门统计结果。
+
+六、Spark SQL 实战
+刚才使用的是 DataFrame API。
+
+现在使用 SQL 语句实现相同的功能。
+
+这是 Spark SQL 非常重要的能力：可以把 DataFrame 注册成一张临时视图，然后直接执行 SQL。
+1. 创建 SQL 程序
+vim sql_demo.py
+
+
+写入：
+from pyspark.sql import SparkSessionspark = SparkSession.builder \    .appName("SparkSQLDemo") \    .getOrCreate()# 读取数据df = spark.read \    .option("header", "true") \    .option("inferSchema", "true") \    .csv("hdfs://master:9000/data/spark-sql/sales.csv")# 注册临时视图df.createOrReplaceTempVie w("sales")# 查询全部数据print("========== 全部销售数据 ==========")spark.sql("""    SELECT * FROM sales""").show()# 查询 IT 部门print("========== IT 部门 ==========")spark.sql("""    SELECT *    FROM sales    WHERE department = 'IT'""").show()# 部门销售统计print("========== 部门销售统计 ==========")spark.sql("""
+
+
+
+2. 运行程序
+spark-submit --master local[*] sql_demo.py
+
+
+3. 理解临时视图
+重点理解这一行：
+df.createOrReplaceTempView("sales")
+
+
+
+它把 DataFrame 注册成当前 SparkSession 中的临时视图。
+
+之后就可以执行：
+spark.sql("SELECT * FROM sales")
+
+
+
+这里有一个重要知识点：
+
+临时视图不是 MySQL 中真正存储数据的表。
+
+它只是 SQL 查询使用的逻辑入口，数据仍然由 Spark DataFrame 及其底层数据源管理。
+
+临时视图通常只在当前 SparkSession 的生命周期内有效。
+
+
+七、PySpark 常用数据处理操作
+在实际企业开发中，我们不会只查询数据，还要对数据进行清洗、转换和加工。
+
+下面学习几个非常常用的操作。
+1. 新增字段 withColumn()
+例如给员工增加一个年终奖金字段，按照月薪的20%计算：
+from pyspark.sql.functions import coldf2 = df.withColumn(    "bonus",    col("amount") * 0.2)df2.show()
+
+
+
+2. 删除字段 drop()
+df2 = df.drop("city")df2.show()
+
+
+
+3. 修改字段名称
+df2 = df.withColumnRenamed(    "amount",    "salary")df2.show()
+
+
+
+4. 多条件过滤
+查询 IT 部门，并且金额大于 9000 的员工：
+df.filter(    (col("department") == "IT") &    (col("amount") > 9000)).show()
+
+
+
+查询 HR 或者 Sales 部门：
+df.filter(    col("department").isin("HR", "Sales")).show()
+
+
+
+5. 数据去重
+df.dropDuplicates().show()
+
+
+
+指定字段去重：
+df.dropDuplicates(["department"]).show()
+
+
+
+注意：指定字段去重后，每组只保留一条记录，不代表自动保留金额最高的记录。
+6. 数据关联 JOIN
+企业经常需要把员工表和部门表关联起来。
+
+创建部门数据：
+dept = spark.createDataFrame([    ("IT", "技术部"),    ("HR", "人事部"),    ("Sales", "销售部")], ["department", "dept_name"])
+
+
+
+执行关联：
+result = df.join(    dept,    on="department",    how="inner")result.show()
+
+
+
+SQL 也可以完成相同操作：
+SELECT
+    s.name,
+    s.department,
+    d.dept_name,
+    s.amount
+FROM sales s
+JOIN dept d
+ON s.department = d.department;
+
+
+这里要注意：上面的 SQL 示例需要先将 dept 注册为临时视图：
+dept.createOrReplaceTempView("dept")
+
+
+
+
+八、Spark 数据存储格式：CSV、JSON、Parquet
+Spark 不仅可以读取数据，还可以把处理结果写入不同的数据格式。
+
+这是企业数据仓库非常重要的环节。
+1. CSV 格式
+读取：
+df = spark.read.option(    "header", "true").csv("/data/sales.csv")
+
+
+
+写入：
+df.write \    .mode("overwrite") \    .option("header", "true") \    .csv("hdfs://master:9000/output/sales_csv")
+
+
+
+2. JSON 格式
+写入：
+df.write \    .mode("overwrite") \    .json("hdfs://master:9000/output/sales_json")
+
+
+
+读取：
+json_df = spark.read.json(    "hdfs://master:9000/output/sales_json")
+
+
+
+3. Parquet 格式
+重点掌握
+Parquet 是大数据领域非常常见的列式存储格式。
+
+
+
+
+
+
+
+
+89wa.jp
+
+
+传统 CSV 通常按行组织数据，而 Parquet 采用列式存储。
+
+例如：
+- 查询员工姓名，只需要读取 name 列。
+- 查询销售金额，只需要读取 amount 列。
+- 不需要把整张表的所有字段全部读取。
+Parquet 的主要优势：
+1. 列式存储。
+2. 支持压缩。
+3. 支持 Schema。
+4. 适合大规模数据分析。
+5. 可以减少不必要的磁盘读取。
+写入 Parquet：
+df.write \    .mode("overwrite") \    .parquet("hdfs://master:9000/output/sales_parquet")
+
+
+
+读取 Parquet：
+parquet_df = spark.read.parquet(    "hdfs://master:9000/output/sales_parquet")parquet_df.show()
+
+
+
+企业大数据平台中，经常采用：
+
+HDFS + Parquet + Spark SQL
+
+作为数据存储和分析方案。
+
+九、Spark 延迟计算机制（非常重要）
+这里介绍一个 Spark 的核心原理：Lazy Evaluation（延迟计算）。
+
+例如：
+df = spark.read.csv("/data/sales.csv")df2 = df.filter("amount > 9000")df3 = df2.select("name", "amount")
+
+
+
+你可能认为：
+1. 第一步读取数据。
+2. 第二步过滤数据。
+3. 第三步选择字段。
+每一步都会立即执行。
+
+实际上并不是这样。
+
+Spark 通常会先构建逻辑执行计划，并不会在每个转换操作后立刻执行完整计算。
+
+只有遇到 Action 操作，才会触发实际执行。
+Transformation 和 Action
+类型	方法	作用
+Transformation	filter()	过滤
+Transformation	select()	选择字段
+Transformation	groupBy()	分组
+Transformation	withColumn()	增加字段
+Transformation	join()	关联
+Action	show()	显示结果
+Action	count()	返回数量
+Action	collect()	拉取全部结果
+Action	write()	写出数据
+
+
+
+
+
+
+
+
+
+medium.com
+
+
+例如：
+df2 = df.filter("amount > 9000")df3 = df2.groupBy("department").count()df3.show()
+
+
+
+前面两个操作主要是在构建执行计划。
+
+直到 show() 才触发执行。
+
+这也是 Spark 能够进行查询优化的重要原因。
+
+还可以使用：
+df3.explain()
+
+
+
+查看执行计划。
+
+生产环境排查性能问题时，这个命令很有用。
+
+注意：某些操作会涉及 Shuffle（数据重新分区和网络传输），例如部分 groupBy()、join()。它们的执行成本通常比较高。
+
+十、核心实战：将 PySpark 程序提交到三节点集群
+前面我们使用：
+--master local[*]
+
+
+这是本地模式。
+
+现在要真正使用第7课部署的 Spark Standalone 集群。
+
+
+
+
+
+
+
+
+datalib.com.br
+
+
+1. 确认 Spark Master 地址
+本次使用：
+spark://master:7077
+
+
+确保三台服务器都能解析主机名：
+ping -c 2 master
+ping -c 2 worker1
+ping -c 2 worker2
+
+
+检查 Spark Master Web UI：
+http://192.168.79.10:8080
+
+
+2. 创建集群运行程序
+创建：
+vim cluster_demo.py
+
+
+内容：
+from pyspark.sql import SparkSessionfrom pyspark.sql.functions import col, sumspark = SparkSession.builder \    .appName("SparkClusterDemo") \    .getOrCreate()print("========== Spark 集群信息 ==========")print("应用名称:", spark.sparkContext.appName)print("Master:", spark.sparkContext.master)# 从 HDFS 读取数据df = spark.read \    .option("header", "true") \    .option("inferSchema", "true") \    .csv("hdfs://master:9000/data/spark-sql/sales.csv")# 执行数据统计result = df.groupBy("department") \    .agg(        sum("amount").alias("total_amount")    )result.show()# 查看实际执行计划result.explain()# 保存分析结果到 HDFS
+
+
+
+3. 提交到 Spark Standalone 集群
+在 master 上执行：
+spark-submit \
+  --master spark://master:7077 \
+  --deploy-mode client \
+  --conf spark.driver.host=192.168.79.10 \
+  --conf spark.driver.bindAddress=0.0.0.0 \
+  --executor-memory 1g \
+  --executor-cores 1 \
+  --total-executor-cores 2 \
+  cluster_demo.py
+
+
+参数解释：
+参数	含义
+--master	指定 Spark Master
+--deploy-mode client	Driver 在提交程序的客户端运行
+spark.driver.host	指定 Driver 对外通信 IP
+spark.driver.bindAddress	Driver 监听地址
+--executor-memory	每个 Executor 使用的内存
+--executor-cores	每个 Executor 使用的 CPU 核心数
+--total-executor-cores	整个应用使用的 Executor CPU 总数
+
+这里配置：
+- Executor 总 CPU：2 核。
+- 每个 Executor：1 核。
+- Executor 内存：1GB。
+实际分配还要受到 Worker 可用资源和其他 Spark 应用占用情况影响。
+
+重要：
+
+--deploy-mode client 下，Driver 运行在 master 上的提交终端环境中，而不是 Spark Master 进程内部。
+
+因此需要保证：
+1. Worker1、Worker2 能访问 master 的 Driver 通信地址。
+2. 三台机器的 Python 环境一致或兼容。
+3. 三台机器都能访问 HDFS。
+4. 三台机器 Spark 版本一致。
+5. 防火墙及网络策略允许相关通信。
+如果 Spark 版本支持 Python Worker 环境配置，也可以显式指定：
+--conf spark.pyspark.python=/usr/bin/python3
+
+
+路径应替换为三台机器实际一致的 Python 路径。
+4. 观察集群运行状态
+提交任务后，打开：
+http://192.168.79.10:8080
+
+
+观察：
+- Running Applications
+- Completed Applications
+- Worker 资源使用情况
+- Executor 数量
+- CPU 核心分配情况
+再检查 Spark 历史任务信息（如果已经配置 History Server）：
+http://master:18080
+
+
+如果尚未配置 History Server，后续课程再学习。
+5. 检查 HDFS 结果
+任务完成后执行：
+hdfs dfs -ls /output/sales_result
+
+
+查看结果：
+hdfs dfs -ls /output/sales_result
+
+
+读取 Parquet 数据不能直接使用 hdfs dfs -cat 查看，因为它是二进制列式格式。需要通过 Spark 重新读取，或者使用适当的 Parquet 查看工具。
+
+
+十一、Spark SQL 与 Hive 有什么区别？
+前面第5课我们学习过 Hive，现在需要把它们区分开来。
+对比项目	Hive	Spark SQL
+主要用途	数据仓库、SQL 分析	分布式数据处理与 SQL 分析
+主要执行引擎	可使用 Tez、MapReduce 等	Spark 执行引擎
+编程方式	Hive SQL	SQL、PySpark、Scala
+数据存储	HDFS 等	HDFS、对象存储等
+查询优化	Hive 优化器	Catalyst 优化器
+典型应用	离线数据仓库	ETL、数据分析、批处理
+
+两者不是互相替代的关系。
+
+企业完全可以这样使用：
+
+
+
+
+
+
+
+
+medium.com
+
+
+1. Hive 负责数据仓库和数据表管理。
+2. HDFS 负责存储海量数据。
+3. Spark SQL 读取 Hive 表或者 HDFS 数据。
+4. PySpark 负责复杂的数据清洗和业务计算。
+5. 处理结果重新写入 Hive 或 HDFS。
+例如：
+业务系统
+   |
+   v
+   HDFS
+   |
+   v
+  Hive
+   |
+   v
+Spark SQL
+   |
+   v
+PySpark 数据清洗
+   |
+   v
+Parquet 结果数据
+   |
+   v
+数据分析平台
+
+
+这就是常见的大数据离线处理流程。
+十二、企业开发中的常见应用场景
+场景	Spark 主要用途
+电商平台	订单、销售额、用户行为分析
+金融行业	交易数据统计、风险分析
+日志分析	网站访问日志、错误日志分析
+数据仓库	ETL 数据清洗、转换、加载
+用户画像	用户行为统计、标签计算
+推荐系统	用户偏好分析、特征处理
+数据报表	日、周、月业务统计
+
+例如电商平台每天产生数亿条订单数据：
+订单数据
+    |
+    v
+HDFS
+    |
+    v
+Spark SQL
+    |
+    +---- 统计每日销售额
+    |
+    +---- 统计商品销量
+    |
+    +---- 统计用户购买次数
+    |
+    +---- 统计地区销售排名
+    |
+    v
+分析结果
+
+
+这就是 Spark 在企业中的典型应用。
+
+十三、本课知识验收
+这次不要只看教程，建议实际在三台 Linux 服务器上完成实验。
+第8课实验完成情况
+0/12
+
+
+
+[ ] 确认 Spark Master 和两个 Worker 正常运行
+[ ] 检查三台机器的 Python 环境
+[ ] 创建 sales.csv 测试数据并上传 HDFS
+[ ] 使用 PySpark 读取 CSV 文件
+[ ] 使用 DataFrame 完成过滤、排序、分组统计
+[ ] 使用 Spark SQL 完成 GROUP BY 和 TOP 3 查询
+[ ] 完成 DataFrame 的 JOIN 操作
+[ ] 将处理结果保存为 Parquet 格式
+[ ] 理解 Transformation 和 Action 的区别
+[ ] 使用 spark-submit 将程序提交到 Standalone 集群
+[ ] 在 Spark Web UI 查看应用和 Executor 信息
+[ ] 从 HDFS 检查最终分析结果
+重置进度
+
+思考题
+1. DataFrame 和 Spark SQL 有什么区别？它们能否完成相同的数据处理任务？
+2. 为什么 Spark 使用 HDFS 存储测试数据，而不是直接使用 master 本地文件？
+3. filter() 和 show() 哪个属于 Transformation？哪个属于 Action？
+4. 为什么 Parquet 比较适合大数据分析？
+5. Spark SQL 和 Hive 能不能同时使用？
+6. spark-submit --master spark://master:7077 与 --master local[*] 有什么区别？
+7. Driver、Executor、Worker 三者之间是什么关系？
+
+十四、本课总结
+本节课学习了 Spark 数据处理的核心能力：
+技术	本课掌握内容
+Spark SQL	SQL 查询、临时视图、聚合统计
+PySpark	Python 编写 Spark 程序
+DataFrame	数据读取、过滤、排序、分组、关联
+Parquet	大数据列式存储
+Lazy Evaluation	延迟计算机制
+Spark Standalone	分布式提交和执行任务
+HDFS	分布式数据读取与结果存储
+
+有三个知识点尤其重要：
+- DataFrame： Spark 结构化数据处理的核心数据结构。
+- Spark SQL： 使用 SQL 完成分布式数据查询和分析。
+- PySpark： 使用 Python 开发企业级大数据处理程序。
+另外，实际执行教程时有一个配置需要核对：
+hdfs getconf -confKey fs.defaultFS
+
+
+如果返回的不是 hdfs://master:9000，请将本课程序中的 HDFS 地址统一替换为实际返回的地址，避免因为 NameNode RPC 端口不同导致连接失败。
+
+十五、第9课课程目标
+下一课
+第9课：Spark Structured Streaming 实时流处理
+核心内容：实时数据、Kafka、流式计算、窗口统计
+
+
+
+
+
+
+
+
+dzone.com
+
+
+下一课将从离线数据处理进入实时数据处理。
+
+主要学习内容：
+1. Spark Streaming 与 Structured Streaming 的区别。
+2. 实时流处理架构和工作原理。
+3. Kafka 消息队列部署与基础使用。
+4. Spark 连接 Kafka 消费实时数据。
+5. 使用 PySpark Structured Streaming 处理数据。
+6. 实时数据过滤、聚合与窗口统计。
+7. Checkpoint 检查点与故障恢复。
+8. 实时数据处理结果写入控制台及文件。
+9. Kafka + Spark + HDFS 综合实战。
+最终实战目标： 搭建一个实时数据分析系统，模拟业务系统不断产生订单，Kafka 接收订单，Spark 实时计算销售额，并将结果保存到存储系统。
+
+到这里，你已经从 Hadoop 的 MapReduce 计算进入了 Spark 的 DataFrame 和 SQL 数据处理阶段。下一课我们开始学习真正的实时大数据处理。

@@ -1,0 +1,1025 @@
+第13课：Kafka 消息队列集群部署
+企业级大数据平台课程
+ 实战部署
+ 第13 / 30课
+
+
+本节课学习 Kafka。前面我们已经部署了 Hadoop、HDFS、YARN、Hive、Spark 和 HBase，现在开始学习大数据平台中非常重要的消息队列组件。
+
+本节课不仅讲 Kafka 的原理，还会在你的三台 Rocky Linux 9.8 虚拟机上进行实际部署，完成消息生产、消息消费、Topic 创建以及多节点集群验证。
+一、本节课学习目标
+学完本节课，你应该能够：
+1. 理解 Kafka 的作用，以及它和 RabbitMQ 的区别。
+2. 理解 Broker、Topic、Partition、Replica 等核心概念。
+3. 理解 Producer 和 Consumer 的工作机制。
+4. 掌握 Kafka KRaft 集群部署。
+5. 掌握 Topic 创建、消息发送和消费。
+6. 理解 Kafka 如何与 Spark、Flink、Hadoop 集成。
+二、Kafka 是什么？
+Kafka 是一个分布式消息流平台，主要用于：
+- 系统之间的异步消息传递。
+- 海量数据实时采集。
+- 日志收集与传输。
+- 实时数据分析。
+- 大数据平台的数据接入。
+先看一个实际场景。
+
+假设你有一个电商系统：
+电商系统产生业务数据
+订单系统
+产生订单数据
+
+支付系统
+产生支付数据
+
+物流系统
+产生物流数据
+
+日志系统
+产生访问日志
+
+
+Kafka 集群
+统一接收、存储、分发消息
+
+
+Spark
+实时数据处理
+
+Flink
+实时流计算
+
+HDFS
+长期数据存储
+
+其他业务系统
+消费业务消息
+
+
+
+这里有一个重要概念：
+
+Kafka 不负责最终的数据分析，它主要负责接收、保存和分发数据。
+
+例如订单系统产生了100万条订单消息，Kafka 可以先把这些消息保存起来，然后由 Spark 或 Flink 按照自己的速度读取和处理。
+
+这样订单系统不需要直接等待 Spark 完成计算。
+三、Kafka 核心架构
+Kafka 主要由以下几个核心组件构成。
+1. Broker：Kafka 服务节点
+Broker 就是 Kafka 的一个服务实例。
+
+可以把它理解为：
+- 一个 Kafka Broker 对应一台 Kafka 服务。
+- 多个 Broker 组成 Kafka 集群。
+- 每个 Broker 可以保存多个 Topic 的 Partition。
+例如我们部署三台机器：
+主机名	IP	Kafka Broker
+master	192.168.79.10	Broker 1
+worker1	192.168.79.11	Broker 2
+worker2	192.168.79.12	Broker 3
+
+三个 Broker 组成一个 Kafka 集群。
+2. Topic：消息主题
+Topic 就是消息分类。
+
+假设电商系统产生了三种消息：
+Topic	消息内容
+order-topic	订单消息
+payment-topic	支付消息
+log-topic	系统日志
+
+生产者向指定 Topic 发送消息，消费者从指定 Topic 读取消息。
+
+你可以把 Topic 理解成一个逻辑上的消息分类目录。
+3. Partition：分区
+这是 Kafka 非常重要的概念。
+
+假设我们有一个 Topic：
+
+order-topic
+
+如果所有订单消息都放在一个分区中，那么大量消息只能依赖一个分区进行读写。
+
+Kafka 可以把 Topic 拆分成多个 Partition：
+Topic：order-topic
+Partition 0
+Message 1
+
+Message 2
+
+Message 3
+
+
+
+Partition 1
+Message 4
+
+Message 5
+
+Message 6
+
+
+
+Partition 2
+Message 7
+
+Message 8
+
+Message 9
+
+
+
+
+一个 Topic 被拆分成三个独立的消息分区，每个分区内部有自己的消息顺序。
+Partition 的好处：
+1. 提高消息读写并发能力。
+2. 可以把不同分区分布在不同 Broker 上。
+3. 可以通过副本机制提高可靠性。
+注意：Kafka 保证的是单个 Partition 内的消息顺序，不保证多个 Partition 之间的全局顺序。
+4. Replica：副本
+副本是 Kafka 实现数据可靠性的重要机制。
+
+例如：
+
+order-topic 有3个 Partition，每个 Partition 设置3个副本。
+
+那么每个分区都有：
+- 一个 Leader 副本。
+- 两个 Follower 副本。
+
+
+
+
+
+
+
+
+medium.com
+
+
+Leader 负责处理该分区的读写请求，Follower 从 Leader 同步数据。
+
+如果 Leader 所在的 Broker 故障，Kafka 可以从符合条件的同步副本中选出新的 Leader。
+
+注意：副本数量为3，不代表可以无条件容忍任意两个节点故障，实际还取决于副本同步状态和 min.insync.replicas 等配置。
+5. Producer：消息生产者
+Producer 就是消息发送方。
+
+例如订单系统产生一条订单：
+{
+  "order_id": 10001,
+  "user_id": 20001,
+  "amount": 299.00,
+  "status": "PAID"
+}
+
+
+订单系统通过 Kafka Producer 把这条消息发送到：
+
+order-topic
+
+Producer 可以指定消息的 Key，Kafka 根据分区策略决定消息进入哪个 Partition。
+6. Consumer：消息消费者
+Consumer 就是消息接收方。
+
+例如：
+- Spark 消费订单消息。
+- Flink 消费支付消息。
+- 日志分析程序消费日志消息。
+消费者从 Kafka 读取消息，处理完成后提交 Offset（消费位置）。
+7. Consumer Group：消费者组
+消费者组是 Kafka 实现消费并行处理的机制。
+
+假设 order-topic 有三个 Partition：
+Topic：order-topic
+P0
+
+
+P1
+
+
+P2
+
+
+
+Consumer Group：order-group
+Consumer 1
+消费 P0
+
+Consumer 2
+消费 P1
+
+Consumer 3
+消费 P2
+
+
+
+三个消费者分别消费三个分区，可以提高消费速度。
+
+有几个规则必须记住：
+- 一个 Partition 在同一个 Consumer Group 中，同一时刻只会分配给一个消费者。
+- 一个消费者可以同时负责多个 Partition。
+- 如果消费者数量超过 Partition 数量，多出来的消费者会闲置。
+- 不同 Consumer Group 可以独立消费同一个 Topic 的消息。
+例如 Spark 和 Flink 可以分别使用不同的 Consumer Group，独立读取同一份订单数据。
+
+四、Kafka 与 ZooKeeper、KRaft 的关系
+这个地方特别值得注意。
+
+你前面学习 HBase 时已经接触过 ZooKeeper，可能会认为 Kafka 也必须依赖 ZooKeeper。
+
+实际上不是。
+
+Kafka 早期版本使用 ZooKeeper 管理集群元数据和控制器选举。
+
+现在 Kafka 已经使用 KRaft 架构，可以不依赖 ZooKeeper。
+旧架构：ZooKeeper 模式
+ZooKeeper 集群
+负责协调、元数据管理、控制器选举
+Kafka Broker 集群
+
+新架构：KRaft 模式
+Kafka Controller（KRaft）
+使用 Raft 协议管理集群元数据与控制器选举
+Kafka Broker 集群
+本课程采用 KRaft 模式
+
+这意味着：
+
+本课程部署 Kafka 不需要额外安装 ZooKeeper。
+
+而且 Kafka 4.x 已经移除了 ZooKeeper 模式，因此我们直接学习新架构，不再花时间部署旧版本。
+五、Kafka 集群部署规划
+我们继续使用之前确定的三台 Rocky Linux 9.8 虚拟机。
+主机名	IP 地址	角色
+master	192.168.79.10	Broker + Controller
+worker1	192.168.79.11	Broker + Controller
+worker2	192.168.79.12	Broker + Controller
+
+本次采用三节点 KRaft 集群，每个节点同时承担 Broker 和 Controller 角色。
+
+这是学习环境的组合部署方式，生产环境可以根据规模将 Controller 与 Broker 分离。
+端口规划
+端口	用途
+9092	Kafka 客户端连接
+9093	KRaft Controller 通信
+
+软件规划
+- 操作系统：Rocky Linux 9.8
+- Kafka：4.x
+- Java：Java 17 或更高版本
+- 集群模式：KRaft
+- 消息副本：3
+- Topic 分区：3
+建议三台机器时间保持同步，主机名解析一致。
+
+先在三台机器分别配置 /etc/hosts：
+cat >> /etc/hosts <<'EOF'
+192.168.79.10 master
+192.168.79.11 worker1
+192.168.79.12 worker2
+EOF
+
+
+检查网络：
+ping -c 3 master
+ping -c 3 worker1
+ping -c 3 worker2
+
+
+六、安装 Java 环境
+Kafka 4.x 要求 Java 17 或更高版本。
+
+三台机器都执行：
+dnf install -y java-17-openjdk java-17-openjdk-devel
+
+
+查看版本：
+java -version
+
+
+预期看到类似：
+openjdk version "17..."
+
+
+设置环境变量：
+cat >> /etc/profile.d/java.sh <<'EOF'
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+export PATH=$JAVA_HOME/bin:$PATH
+EOF
+
+source /etc/profile.d/java.sh
+
+
+检查：
+echo $JAVA_HOME
+which java
+
+
+七、下载和安装 Kafka
+三台机器均执行以下操作。
+
+这里统一使用 /opt/kafka 作为 Kafka 安装目录。
+
+先下载 Kafka 4.x 二进制发行包。建议选择官方 Apache Kafka 4.x Binary Downloads 中的 Scala 2.13 版本。
+
+官方地址：
+Apache Kafka 官方下载页面假设下载的版本为 4.1.1，执行：
+cd /opt
+
+wget https://downloads.apache.org/kafka/4.1.1/kafka_2.13-4.1.1.tgz
+
+tar -xzf kafka_2.13-4.1.1.tgz
+
+mv kafka_2.13-4.1.1 kafka
+
+
+说明：
+- Kafka 4.1.1 是这里演示使用的具体版本示例。
+- 如果官方下载页面已更新，请以页面提供的实际版本和下载链接为准。
+- _2.13 表示这个发行包使用 Scala 2.13 构建，并不意味着你必须使用 Scala 编写程序。
+设置环境变量：
+cat > /etc/profile.d/kafka.sh <<'EOF'
+export KAFKA_HOME=/opt/kafka
+export PATH=$KAFKA_HOME/bin:$PATH
+EOF
+
+source /etc/profile.d/kafka.sh
+
+
+检查：
+kafka-topics.sh --version
+
+
+正常应该显示 Kafka 版本。
+
+八、配置 KRaft 集群
+这是本节课最重要的实操部分。
+
+Kafka KRaft 不再需要 ZooKeeper，而是通过 Controller 管理集群元数据。
+1. 理解 Node ID
+三个节点分别设置唯一的 ID：
+节点	node.id
+master	1
+worker1	2
+worker2	3
+
+三个节点的配置大部分相同，只有 node.id 不同。
+2. master 配置
+在 master 上执行：
+cat > /opt/kafka/config/server.properties <<'EOF'
+process.roles=broker,controller
+
+node.id=1
+
+controller.quorum.voters=1@192.168.79.10:9093,2@192.168.79.11:9093,3@192.168.79.12:9093
+
+listeners=PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+
+advertised.listeners=PLAINTEXT://192.168.79.10:9092
+
+listener.security.protocol.map=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+
+controller.listener.names=CONTROLLER
+
+inter.broker.listener.name=PLAINTEXT
+
+log.dirs=/data/kafka-logs
+
+num.partitions=3
+
+default.replication.factor=3
+
+min.insync.replicas=2
+
+offsets.topic.replication.factor=3
+
+transaction.state.log.replication.factor=3
+
+transaction.state.log.min.isr=2
+
+group.initial.rebalance.delay.ms=0
+EOF
+
+
+3. worker1 配置
+在 worker1 上执行：
+cat > /opt/kafka/config/server.properties <<'EOF'
+process.roles=broker,controller
+
+node.id=2
+
+controller.quorum.voters=1@192.168.79.10:9093,2@192.168.79.11:9093,3@192.168.79.12:9093
+
+listeners=PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+
+advertised.listeners=PLAINTEXT://192.168.79.11:9092
+
+listener.security.protocol.map=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+
+controller.listener.names=CONTROLLER
+
+inter.broker.listener.name=PLAINTEXT
+
+log.dirs=/data/kafka-logs
+
+num.partitions=3
+
+default.replication.factor=3
+
+min.insync.replicas=2
+
+offsets.topic.replication.factor=3
+
+transaction.state.log.replication.factor=3
+
+transaction.state.log.min.isr=2
+
+group.initial.rebalance.delay.ms=0
+EOF
+
+
+4. worker2 配置
+在 worker2 上执行：
+cat > /opt/kafka/config/server.properties <<'EOF'
+process.roles=broker,controller
+
+node.id=3
+
+controller.quorum.voters=1@192.168.79.10:9093,2@192.168.79.11:9093,3@192.168.79.12:9093
+
+listeners=PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+
+advertised.listeners=PLAINTEXT://192.168.79.12:9092
+
+listener.security.protocol.map=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+
+controller.listener.names=CONTROLLER
+
+inter.broker.listener.name=PLAINTEXT
+
+log.dirs=/data/kafka-logs
+
+num.partitions=3
+
+default.replication.factor=3
+
+min.insync.replicas=2
+
+offsets.topic.replication.factor=3
+
+transaction.state.log.replication.factor=3
+
+transaction.state.log.min.isr=2
+
+group.initial.rebalance.delay.ms=0
+EOF
+
+
+5. 创建数据目录
+三台机器分别执行：
+mkdir -p /data/kafka-logs
+
+
+本课程使用 root 运行，学习环境中这样比较简单。生产环境建议创建专门的 kafka 用户并授权目录。
+6. 理解配置文件
+参数	作用
+process.roles	当前节点承担的角色
+node.id	节点唯一编号
+controller.quorum.voters	Controller 投票成员
+listeners	Kafka 监听地址
+advertised.listeners	对客户端公布的地址
+log.dirs	Kafka 消息数据存储目录
+num.partitions	默认 Topic 分区数
+default.replication.factor	默认副本数量
+min.insync.replicas	最小同步副本数量
+
+特别注意：
+
+listeners 和 advertised.listeners 不是一回事。
+
+前者表示 Kafka 在什么地址监听连接，后者表示 Kafka 告诉客户端应该连接什么地址。
+
+如果 advertised.listeners 配错，即使 Kafka 服务已经启动，客户端也可能无法正常连接。
+九、初始化 Kafka 集群存储
+这一步非常重要。
+
+Kafka KRaft 使用 Cluster ID 标识整个集群。三台机器必须使用同一个 Cluster ID。
+1. 在 master 生成 Cluster ID
+kafka-storage.sh random-uuid
+
+
+例如输出：
+MkU3OEVBNTcwNTJENDM2Qk
+
+
+这是示例值，实际操作时必须使用你自己生成的 UUID。
+2. 三台机器格式化存储目录
+把 master 生成的 Cluster ID 复制到三台机器。
+
+master：
+kafka-storage.sh format \
+-t 你的Cluster-ID \
+-c /opt/kafka/config/server.properties
+
+
+worker1：
+kafka-storage.sh format \
+-t 你的Cluster-ID \
+-c /opt/kafka/config/server.properties
+
+
+worker2：
+kafka-storage.sh format \
+-t 你的Cluster-ID \
+-c /opt/kafka/config/server.properties
+
+
+三台机器都应该看到类似：
+Formatting metadata directory /data/kafka-logs
+
+
+注意：
+- 三台机器的 Cluster ID 必须一致。
+- 三台机器的 node.id 必须不同。
+- 不要对已经初始化并保存数据的目录重复格式化。
+- 这一步不是创建 Topic，而是初始化 Kafka 集群的元数据存储。
+十、启动 Kafka 集群
+为了方便后续管理，我们使用 systemd 创建服务。
+
+三台机器分别执行：
+cat > /etc/systemd/system/kafka.service <<'EOF'
+[Unit]
+Description=Apache Kafka Server
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/opt/kafka/bin/kafka-server-start.sh /opt/kafka/config/server.properties
+ExecStop=/opt/kafka/bin/kafka-server-stop.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+
+重新加载服务：
+systemctl daemon-reload
+
+
+三台机器分别启动：
+systemctl enable --now kafka
+
+
+查看状态：
+systemctl status kafka
+
+
+查看日志：
+journalctl -u kafka -f
+
+
+查看端口：
+ss -lntp | grep -E '9092|9093'
+
+
+正常情况下，每台机器都应该监听：
+- 9092：Broker
+- 9093：Controller
+检查三节点网络
+在 master 上执行：
+nc -zv 192.168.79.10 9092
+nc -zv 192.168.79.11 9092
+nc -zv 192.168.79.12 9092
+
+
+再检查 Controller 端口：
+nc -zv 192.168.79.10 9093
+nc -zv 192.168.79.11 9093
+nc -zv 192.168.79.12 9093
+
+
+如果没有安装 nc：
+dnf install -y nmap-ncat
+
+
+十一、验证 Kafka 集群
+1. 查看 Controller 集群状态
+在 master 执行：
+kafka-metadata-quorum.sh \
+--bootstrap-server 192.168.79.10:9092 \
+describe --status
+
+
+重点关注：
+- ClusterId：集群 ID。
+- LeaderId：当前 Controller Leader。
+- LeaderEpoch：Leader 任期。
+- CurrentVoters：当前投票成员。
+正常情况下，应该看到三个 Controller 投票成员。
+2. 查看 Kafka 集群 Broker
+kafka-broker-api-versions.sh \
+--bootstrap-server 192.168.79.10:9092
+
+
+应该可以看到三个 Broker 的信息：
+192.168.79.10:9092
+192.168.79.11:9092
+192.168.79.12:9092
+
+
+集群基本部署完成
+
+十二、创建 Topic
+现在我们真正开始使用 Kafka。
+
+创建一个订单 Topic：
+kafka-topics.sh \
+--bootstrap-server 192.168.79.10:9092 \
+--create \
+--topic order-topic \
+--partitions 3 \
+--replication-factor 3
+
+
+参数解释：
+参数	作用
+--create	创建 Topic
+--topic	Topic 名称
+--partitions	分区数量
+--replication-factor	副本数量
+
+这里设置：
+- 3个 Partition。
+- 每个 Partition 有3个副本。
+- 总共9个副本实例。
+注意，3个 Partition 分别分布在三个 Broker 上，副本也会分布到不同 Broker。
+
+查看 Topic：
+kafka-topics.sh \
+--bootstrap-server 192.168.79.10:9092 \
+--list
+
+
+查看详细信息：
+kafka-topics.sh \
+--bootstrap-server 192.168.79.10:9092 \
+--describe \
+--topic order-topic
+
+
+你会看到类似：
+Topic: order-topic
+
+Partition: 0
+Leader: 1
+Replicas: 1,2,3
+Isr: 1,2,3
+
+Partition: 1
+Leader: 2
+Replicas: 2,3,1
+Isr: 2,3,1
+
+Partition: 2
+Leader: 3
+Replicas: 3,1,2
+Isr: 3,1,2
+
+
+字段含义：
+- Leader：当前负责读写的副本所在 Broker。
+- Replicas：该分区的所有副本。
+- ISR：与 Leader 保持同步的副本集合。
+这就是 Kafka 分布式存储的基本原理。
+十三、Producer 消息生产实战
+现在模拟一个订单系统。
+
+在 master 上执行：
+kafka-console-producer.sh \
+--bootstrap-server 192.168.79.10:9092 \
+--topic order-topic
+
+
+进入交互模式后，输入：
+{"order_id":10001,"user_id":20001,"amount":299}
+
+
+再输入：
+{"order_id":10002,"user_id":20002,"amount":399}
+
+
+再输入：
+{"order_id":10003,"user_id":20003,"amount":599}
+
+
+每输入一行，回车就发送一条消息。
+
+这里需要理解：
+
+Producer 并不需要知道消费者在哪里，也不需要知道 Spark 在哪里。它只负责把消息发送到 Kafka。
+十四、Consumer 消息消费实战
+另外打开一个终端，在 worker1 上执行：
+kafka-console-consumer.sh \
+--bootstrap-server 192.168.79.11:9092 \
+--topic order-topic \
+--from-beginning
+
+
+你会看到之前发送的订单消息：
+{"order_id":10001,"user_id":20001,"amount":299}
+{"order_id":10002,"user_id":20002,"amount":399}
+{"order_id":10003,"user_id":20003,"amount":599}
+
+
+再回到 Producer 终端，发送：
+{"order_id":10004,"user_id":20004,"amount":899}
+
+
+Consumer 会实时收到新消息。
+Producer → Kafka → Consumer 已经跑通
+理解 Consumer Group
+重新启动一个消费者：
+kafka-console-consumer.sh \
+--bootstrap-server 192.168.79.12:9092 \
+--topic order-topic \
+--group order-group
+
+
+这里的 order-group 就是消费者组。
+
+查看消费者组：
+kafka-consumer-groups.sh \
+--bootstrap-server 192.168.79.10:9092 \
+--list
+
+
+查看消费进度：
+kafka-consumer-groups.sh \
+--bootstrap-server 192.168.79.10:9092 \
+--describe \
+--group order-group
+
+
+重点关注：
+字段	含义
+CURRENT-OFFSET	当前已提交的消费位置
+LOG-END-OFFSET	分区最新消息位置
+LAG	消费落后数量
+
+例如：
+CURRENT-OFFSET    LOG-END-OFFSET    LAG
+10                15                5
+
+
+说明消费者还有5条消息没有消费到。
+
+十五、Kafka 故障转移实战
+这是验证分布式集群可靠性的关键实验。
+
+假设 master 上的 Broker 发生故障。
+
+在 master 上执行：
+systemctl stop kafka
+
+
+然后在 worker1 上查看 Topic：
+kafka-topics.sh \
+--bootstrap-server 192.168.79.11:9092 \
+--describe \
+--topic order-topic
+
+
+你会发现：
+- Kafka 集群仍然可以提供服务。
+- 原来由 master 承担 Leader 的 Partition 可以选举新的 Leader。
+- 其他两个 Broker 仍然可以处理客户端请求。
+因为我们设置了：
+default.replication.factor=3
+min.insync.replicas=2
+
+
+所以在副本同步正常的情况下，剩余两个 Broker 仍然可以满足最小同步副本要求。
+
+恢复 master：
+systemctl start kafka
+
+
+等待副本重新同步，再查看：
+kafka-topics.sh \
+--bootstrap-server 192.168.79.10:9092 \
+--describe \
+--topic order-topic
+
+
+这就是 Kafka 的基本故障恢复机制。
+
+注意： 这个实验测试的是单个 Broker 故障。Controller 也采用三节点投票机制，三节点中至少需要两个正常参与投票才能维持多数派。
+
+十六、Kafka 数据到底存在哪里？
+这个问题和你之前学习 HBase 时遇到的问题很相似。
+
+HBase 的数据最终主要保存在 HDFS 中，而 Kafka 的消息数据默认保存在每个 Broker 自己的本地磁盘。
+
+我们设置的是：
+log.dirs=/data/kafka-logs
+
+
+因此：
+master:
+    /data/kafka-logs
+
+worker1:
+    /data/kafka-logs
+
+worker2:
+    /data/kafka-logs
+
+
+目录中会出现类似：
+/data/kafka-logs/
+├── order-topic-0/
+├── order-topic-1/
+├── order-topic-2/
+├── __consumer_offsets-0/
+├── __consumer_offsets-1/
+└── __cluster_metadata-0/
+
+
+其中：
+- order-topic-0：订单 Topic 的第0个分区数据。
+- order-topic-1：订单 Topic 的第1个分区数据。
+- order-topic-2：订单 Topic 的第2个分区数据。
+- __consumer_offsets：保存消费者位移信息。
+- __cluster_metadata：KRaft 元数据日志。
+Kafka 并不是把数据直接存入 HDFS。
+
+但是可以通过 Kafka Connect、Spark、Flink 等技术，把 Kafka 中的消息持续写入 HDFS、对象存储或者其他数据库。
+Kafka 与 HDFS 的区别
+对比	Kafka	HDFS
+主要用途	消息流、数据传输	分布式文件存储
+数据组织	Topic、Partition	文件、Block
+数据存储	Broker 本地磁盘	DataNode 磁盘
+读取方式	消费者订阅	文件读取
+典型场景	实时消息、日志采集	海量文件、离线计算
+数据保留	根据保留策略清理	根据文件管理策略删除
+
+这里还有一个重要知识点：
+
+Kafka 的消息并不是消费一次就自动删除。即使消费者已经读取消息，只要没有超过保留策略，消息仍然可以被其他消费者读取。
+
+这也是 Kafka 可以同时服务 Spark、Flink 和其他业务系统的重要原因。
+十七、Kafka 常用运维命令
+这些命令建议收藏，后面实际运维会经常使用。
+命令	简要说明
+systemctl start kafka	启动 Kafka
+systemctl stop kafka	停止 Kafka
+systemctl restart kafka	重启 Kafka
+systemctl status kafka	查看 Kafka 状态
+kafka-topics.sh --bootstrap-server master:9092 --list	查看所有 Topic
+kafka-topics.sh --bootstrap-server master:9092 --describe --topic order-topic	查看 Topic 详情
+kafka-topics.sh --bootstrap-server master:9092 --delete --topic order-topic	删除 Topic
+kafka-consumer-groups.sh --bootstrap-server master:9092 --list	查看消费者组
+kafka-broker-api-versions.sh --bootstrap-server master:9092	查看 Broker
+kafka-metadata-quorum.sh --bootstrap-server master:9092 describe --status	查看 KRaft 状态
+
+十八、Kafka 常见故障排查
+故障现象	排查方向
+Kafka 启动失败	Java 版本、配置文件、日志
+Broker 无法连接	网络、9092端口、advertised.listeners
+Controller 无法选举	9093端口、Cluster ID、node.id
+Topic 创建失败	Broker 状态、副本数量
+消费者收不到消息	Topic、Consumer Group、Offset
+ISR 副本减少	Broker 故障、磁盘、网络延迟
+磁盘空间不足	消息保留策略、磁盘容量
+
+查看日志：
+journalctl -u kafka -n 100 --no-pager
+
+
+查看磁盘：
+df -h
+du -sh /data/kafka-logs
+
+
+
+十九、本课知识验收
+下面进行一次知识检查。
+Kafka 知识测试
+5/5 已答
+
+1. Kafka 中 Broker 指的是什么？
+
+一个消息主题
+
+一个 Kafka 服务节点
+
+一个消费者组
+
+回答正确
+
+Broker 就是 Kafka 集群中的服务节点。多个 Broker 组成集群。
+
+
+
+2. Topic 设置了3个 Partition，最多可以让同一个 Consumer Group 中多少个消费者同时分配到分区？
+
+1个
+
+3个
+
+6个
+
+回答正确
+
+一个 Partition 在同一个消费者组中只能分配给一个消费者，因此最多3个消费者各自分配一个分区。
+
+
+
+3. Kafka 4.x 的 KRaft 模式还需要 ZooKeeper 吗？
+
+需要
+
+不需要
+
+只有三个 Broker 才需要
+
+回答正确
+
+KRaft 使用 Kafka 自身的 Controller 和 Raft 协议管理元数据，不需要 ZooKeeper。
+
+
+
+4. Kafka 消费一条消息后，消息会立即从磁盘删除吗？
+
+会
+
+不会，依据保留策略清理
+
+必须等所有消费者读取后才删除
+
+回答正确
+
+Kafka 的消息保留与消费者是否读取没有直接的自动删除关系，主要由保留策略控制。
+
+
+
+5. Kafka 消息默认存储在哪里？
+
+HDFS
+
+MySQL
+
+Broker 本地磁盘
+
+回答正确
+
+Kafka 通过 log.dirs 指定本地消息日志目录，副本分布在不同 Broker 上。
+
+
+得分：100/100
+重新测试
+二十、本课总结
+本节课需要掌握的知识：
+知识点	需要掌握的内容
+Broker	Kafka 服务节点
+Topic	消息主题
+Partition	消息分区
+Replica	消息副本
+Producer	消息生产者
+Consumer	消息消费者
+Consumer Group	消费者组
+Offset	消费者消费位置
+KRaft	Kafka 集群元数据管理机制
+
+最重要的是理解这条数据流：
+Producer
+生产消息
+Kafka Topic
+Partition + Replica
+Consumer Group
+读取和处理消息
+Spark / Flink / HDFS
+实时计算、数据分析、持久化
+
+二十一、第14课学习目标
+下一课
+ 第14课：Flink 实时流处理与 Kafka 集成
+
+下一课我们将学习：
+1. Flink 是什么，与 Spark 有什么区别。
+2. Flink 的 JobManager、TaskManager 架构。
+3. Flink Standalone 集群部署。
+4. Flink DataStream API。
+5. Flink 消费 Kafka 消息。
+6. 实时统计订单数量、订单金额。
+7. Flink 处理结果写入 Kafka 和其他存储系统。
+下一课的实战目标是：
+
+模拟电商订单不断进入 Kafka，Flink 实时消费订单消息，统计每分钟订单数量和销售金额。
+
+这样我们就正式进入大数据平台的实时计算领域了。

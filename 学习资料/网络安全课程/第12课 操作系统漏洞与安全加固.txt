@@ -1,0 +1,878 @@
+第12课：操作系统漏洞与安全加固
+网络安全与白帽黑客实战课程
+ 第12 / 60课
+
+
+本节课主要学习如何发现操作系统中的安全漏洞，如何修复漏洞，以及如何通过权限控制、补丁管理和系统审计来提高 Linux 和 Windows 系统的安全性。
+
+这节课非常重要，因为真正的黑客不仅要会寻找漏洞，还必须理解系统为什么存在漏洞，以及管理员如何防御攻击。
+一、本节课学习目标
+学完本节课，你应该掌握：
+1. 什么是操作系统漏洞。
+2. 常见的操作系统安全漏洞有哪些。
+3. Linux 和 Windows 如何进行补丁管理。
+4. 如何进行系统安全加固。
+5. 如何控制用户权限，防止权限滥用。
+6. 如何通过系统审计发现异常行为。
+7. 如何检查系统是否存在安全隐患。
+二、什么是操作系统漏洞？
+操作系统漏洞（Operating System Vulnerability），是指操作系统在设计、开发或配置过程中存在的安全缺陷。
+
+攻击者可能利用这些缺陷：
+- 获取系统管理员权限。
+- 绕过身份认证。
+- 读取敏感文件。
+- 执行恶意代码。
+- 提升自己的用户权限。
+- 破坏系统正常运行。
+举个例子：
+
+假设一台 Linux 服务器存在一个内核漏洞。
+
+普通用户登录服务器后，利用这个漏洞，可以将自己的普通用户权限提升为 root 权限。
+正常情况下的权限
+普通用户
+user 权限
+
+利用系统漏洞
+
+root 用户
+系统最高权限
+
+这就是典型的本地权限提升（LPE，Local Privilege Escalation）。
+
+三、常见的操作系统漏洞类型
+下面介绍几种必须掌握的漏洞类型。
+3.1 缓冲区溢出漏洞（Buffer Overflow）
+缓冲区是程序用于临时存储数据的一块内存区域。
+
+假设程序只分配了10个字节的空间：
+char buffer[10];
+
+
+但是攻击者向这个缓冲区写入了100个字节。
+
+就可能导致数据越界，覆盖其他内存区域。
+
+
+
+
+
+
+
+
+narodnatribuna.info
+
+
+可能造成：
+- 程序崩溃。
+- 内存数据被破坏。
+- 程序执行流程被劫持。
+- 在特定条件下执行恶意代码。
+常见防护技术：
+- ASLR：地址空间布局随机化。
+- DEP/NX：禁止数据区域执行代码。
+- Stack Canary：栈保护机制。
+- 安全的编程语言和边界检查。
+3.2 权限提升漏洞（Privilege Escalation）
+权限提升是指攻击者从低权限账户获得更高权限。
+
+分为两种：
+类型	说明
+本地权限提升	已经进入系统，再提升权限
+远程权限提升	通过远程漏洞获得更高权限
+
+例如：
+
+Linux 普通用户通过内核漏洞获得 root 权限。
+
+Windows 普通用户通过系统漏洞获得 SYSTEM 权限。
+
+常见防护：
+- 及时安装系统补丁。
+- 限制管理员账户。
+- 避免不必要的 SUID 程序。
+- 遵循最小权限原则。
+3.3 远程代码执行漏洞（RCE）
+RCE（Remote Code Execution）是非常危险的一类漏洞。
+
+攻击者不需要拥有目标服务器的本地账户，就可能通过网络向存在漏洞的服务发送特殊请求，使服务器执行攻击者指定的代码。
+
+例如：
+
+某个 Web 服务存在远程代码执行漏洞。
+
+攻击者可能通过 HTTP 请求触发漏洞，进而执行系统命令。
+
+
+
+
+
+
+
+
+ghacks.net
+
+
+可能造成：
+- 获取服务器控制权。
+- 上传恶意程序。
+- 窃取数据库信息。
+- 安装后门。
+- 横向移动攻击其他服务器。
+3.4 拒绝服务漏洞（DoS）
+DoS（Denial of Service）就是拒绝服务攻击。
+
+攻击者利用系统或服务漏洞，使目标无法正常提供服务。
+
+例如：
+- 大量消耗服务器 CPU。
+- 耗尽服务器内存。
+- 占用网络连接。
+- 触发服务程序崩溃。
+如果攻击来自大量不同设备，通常称为 DDoS（分布式拒绝服务攻击）。
+3.5 常见漏洞类型总结
+漏洞类型	英文名称	主要危害
+缓冲区溢出	Buffer Overflow	内存破坏、代码执行
+权限提升	Privilege Escalation	获取更高权限
+远程代码执行	RCE	远程控制系统
+拒绝服务	DoS	服务不可用
+身份认证绕过	Authentication Bypass	绕过登录认证
+信息泄露	Information Disclosure	敏感信息泄露
+目录遍历	Path Traversal	读取未授权文件
+
+四、补丁管理（Patch Management）
+补丁管理是操作系统安全加固中最重要的工作之一。
+
+什么是补丁？
+
+当操作系统厂商发现系统存在漏洞后，会发布安全更新，用于修复漏洞。
+
+例如：
+
+Windows 发布安全更新，修复 Windows 内核中的权限提升漏洞。
+
+Rocky Linux 发布内核更新，修复 Linux 内核中的安全漏洞。
+4.1 Linux 系统补丁管理
+以 Rocky Linux 9.8 为例。
+
+查看当前系统版本：
+cat /etc/rocky-release
+
+
+查看当前内核版本：
+uname -r
+
+
+查看可更新的软件包：
+dnf check-update
+
+
+更新所有软件包：
+dnf update -y
+
+
+只更新内核：
+dnf update kernel -y
+
+
+查看已经安装的内核：
+rpm -q kernel
+
+
+查看更新后是否需要重启：
+needs-restarting -r
+
+
+如果提示需要重启，可以执行：
+reboot
+
+
+补丁管理的标准流程
+1. 检查当前系统版本和内核版本。
+2. 检查可用安全更新。
+3. 备份重要数据和配置文件。
+4. 安装安全补丁。
+5. 根据需要重启系统。
+6. 验证补丁是否生效。
+
+注意：生产环境不能随意执行更新命令。应先测试兼容性，再安排维护窗口。
+4.2 Windows 系统补丁管理
+Windows 可以通过 Windows Update 安装安全补丁。
+
+操作步骤：
+1. 打开 Windows 设置。
+2. 进入 Windows 更新。
+3. 点击检查更新。
+4. 安装可用的安全更新。
+5. 根据提示重启电脑。
+也可以使用 PowerShell 查看系统版本：
+Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsBuildNumber
+
+
+查看已安装的更新：
+Get-HotFix
+
+
+查看更新详细信息：
+Get-HotFix | Sort-Object InstalledOn -Descending
+
+
+五、Linux 系统安全加固
+系统安全加固（System Hardening）就是通过修改系统配置，减少攻击面，提高系统安全性。
+5.1 禁止 root 直接 SSH 登录
+首先编辑 SSH 配置文件：
+vim /etc/ssh/sshd_config
+
+
+找到：
+PermitRootLogin yes
+
+
+修改为：
+PermitRootLogin no
+
+
+然后重新加载 SSH 服务：
+systemctl reload sshd
+
+
+注意：修改之前要确保普通管理员账户可以通过 SSH 登录，避免把自己锁在服务器外面。
+5.2 禁止密码登录，使用密钥认证
+修改：
+vim /etc/ssh/sshd_config
+
+
+配置：
+PubkeyAuthentication yes
+PasswordAuthentication no
+
+
+然后：
+sshd -t
+systemctl reload sshd
+
+
+这里要注意：
+
+必须提前配置好 SSH 公钥认证，并测试新会话可以正常登录，才能关闭密码认证。
+5.3 检查系统防火墙
+Rocky Linux 9 默认使用 firewalld。
+
+查看防火墙状态：
+systemctl status firewalld
+
+
+启动防火墙：
+systemctl enable --now firewalld
+
+
+查看开放的端口：
+firewall-cmd --list-ports
+
+
+查看允许的服务：
+firewall-cmd --list-services
+
+
+例如，只允许 SSH 服务：
+firewall-cmd --permanent --add-service=ssh
+firewall-cmd --reload
+
+
+注意：如果服务器还运行 Web、数据库等服务，需要根据实际业务开放对应端口。
+5.4 检查 SELinux
+SELinux 是 Linux 的强制访问控制安全机制。
+
+查看状态：
+getenforce
+
+
+可能出现：
+Enforcing
+Permissive
+Disabled
+
+
+含义：
+状态	说明
+Enforcing	强制执行安全策略
+Permissive	只记录违规，不阻止
+Disabled	完全关闭
+
+推荐生产环境使用：
+Enforcing
+
+
+临时开启：
+setenforce 1
+
+
+查看 SELinux 配置：
+cat /etc/selinux/config
+
+
+永久启用需要修改配置，并根据系统状态安排重启。
+5.5 检查不必要的服务
+系统运行的服务越多，潜在攻击面通常越大。
+
+查看所有运行中的服务：
+systemctl list-units --type=service --state=running
+
+
+查看开机启动的服务：
+systemctl list-unit-files --type=service --state=enabled
+
+
+查看监听端口：
+ss -tulnp
+
+
+例如发现：
+tcp LISTEN 0 128 0.0.0.0:3306
+
+
+说明 MySQL 可能正在监听所有 IPv4 网络接口。
+
+如果数据库不需要远程访问，就应该考虑限制其监听地址，并通过防火墙限制访问。
+
+不要看到陌生服务就直接关闭，要先确认它的用途。
+六、Windows 系统安全加固
+Windows 也需要进行系统安全加固。
+6.1 禁用不必要的用户账户
+查看本地用户：
+Get-LocalUser
+
+
+禁用不需要的账户：
+Disable-LocalUser -Name "test"
+
+
+查看管理员组成员：
+Get-LocalGroupMember -Group "Administrators"
+
+
+不要随意禁用 Windows 内置系统账户。
+6.2 Windows Defender 防病毒保护
+查看 Defender 状态：
+Get-MpComputerStatus
+
+
+查看实时保护：
+Get-MpPreference | Select-Object DisableRealtimeMonitoring
+
+
+如果返回：
+False
+
+
+通常表示实时保护没有被禁用。
+6.3 Windows 防火墙
+查看防火墙状态：
+Get-NetFirewallProfile
+
+
+开启所有配置文件的防火墙：
+Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
+
+
+查看防火墙规则：
+Get-NetFirewallRule
+
+
+6.4 Windows 用户账户控制（UAC）
+UAC 全称 User Account Control，即用户账户控制。
+
+当程序需要管理员权限执行敏感操作时，Windows 会弹出权限确认提示。
+
+例如：
+
+普通用户运行一个需要管理员权限的程序，系统会要求进行授权。
+
+UAC 可以降低恶意程序直接获取管理员权限的风险。
+
+不建议关闭 UAC。
+七、权限控制与最小权限原则
+最小权限原则（Principle of Least Privilege）是网络安全中的核心原则。
+
+意思是：
+
+任何用户、程序和服务，只应该拥有完成自身工作所需要的最低权限。
+
+例如：
+
+一个只需要读取日志的程序，不应该拥有修改系统文件的 root 权限。
+7.1 Linux 用户权限管理
+查看当前用户：
+whoami
+
+
+查看用户身份和所属组：
+id
+
+
+创建普通用户：
+useradd hacker
+
+
+设置密码：
+passwd hacker
+
+
+查看 sudo 权限：
+sudo -l
+
+
+查看文件权限：
+ls -l /etc/passwd
+
+
+输出示例：
+-rw-r--r--. 1 root root 2500 Dec 2 /etc/passwd
+
+
+其中：
+-rw-r--r--
+
+
+表示：
+- 文件所有者 root：可读、可写。
+- 所属组 root：可读。
+- 其他用户：可读。
+修改文件权限：
+chmod 640 test.txt
+
+
+修改文件所有者：
+chown root:root test.txt
+
+
+7.2 Windows 用户权限管理
+查看本地用户：
+Get-LocalUser
+
+
+查看本地组：
+Get-LocalGroup
+
+
+查看管理员组：
+Get-LocalGroupMember Administrators
+
+
+查看文件访问控制权限：
+icacls C:\Windows\System32
+
+
+Windows 主要通过 NTFS ACL（访问控制列表）控制文件和目录的访问权限。
+八、系统审计与安全日志
+系统审计（System Auditing）是指记录和检查系统中的用户活动、权限变化、登录行为和安全事件。
+
+为什么要进行审计？
+
+假设一台服务器被入侵了。
+
+管理员需要回答：
+1. 谁登录了服务器？
+2. 什么时间登录的？
+3. 登录来源 IP 是多少？
+4. 执行过哪些命令？
+5. 有没有创建新的用户？
+6. 有没有修改系统配置？
+7. 有没有留下后门？
+这些问题都需要通过日志和审计进行调查。
+8.1 Linux 登录日志
+查看最近登录记录：
+last
+
+
+查看失败登录记录：
+lastb
+
+
+查看当前登录用户：
+who
+
+
+查看最近一次登录：
+lastlog
+
+
+Rocky Linux 还可以查看 SSH 认证日志：
+journalctl -u sshd
+
+
+查看最近的 SSH 登录相关信息：
+journalctl -u sshd --since today
+
+
+8.2 Linux 系统日志
+常见日志目录：
+/var/log/
+
+
+常见日志文件：
+文件	作用
+/var/log/messages	系统运行日志
+/var/log/secure	身份认证和 SSH 安全日志
+/var/log/audit/audit.log	Linux 审计日志
+/var/log/cron	定时任务日志
+/var/log/boot.log	系统启动日志
+
+查看认证日志：
+tail -f /var/log/secure
+
+
+查看系统日志：
+tail -f /var/log/messages
+
+
+注意：不同 Linux 发行版的日志文件位置可能有所不同。
+8.3 Linux auditd 审计系统
+auditd 是 Linux Audit Framework 的用户空间审计服务。
+
+安装：
+dnf install audit -y
+
+
+启动：
+systemctl enable --now auditd
+
+
+查看状态：
+systemctl status auditd
+
+
+查看审计日志：
+less /var/log/audit/audit.log
+
+
+例如，监控 /etc/passwd 文件的修改：
+auditctl -w /etc/passwd -p wa -k passwd_change
+
+
+参数含义：
+参数	作用
+-w	监控指定文件
+-p	设置监控权限
+w	监控写入
+a	监控属性变化
+-k	设置审计事件标识
+
+查看相关审计记录：
+ausearch -k passwd_change
+
+
+这样就可以检查 /etc/passwd 是否被修改。
+
+注意：上面的 auditctl 规则属于临时规则，重启后可能失效。生产环境应使用 /etc/audit/rules.d/ 中的规则文件进行持久化配置。
+8.4 Windows 事件日志
+Windows 使用事件查看器（Event Viewer）记录系统活动。
+
+打开：
+eventvwr.msc
+
+
+主要日志分类：
+日志	作用
+Application	应用程序日志
+System	系统日志
+Security	安全审计日志
+Setup	安装和更新日志
+
+几个重要的 Windows 安全事件 ID：
+事件 ID	含义
+4624	登录成功
+4625	登录失败
+4634	用户注销
+4648	使用显式凭据登录
+4672	分配特殊权限
+4720	创建用户账户
+4726	删除用户账户
+4732	用户加入本地安全组
+
+例如：
+
+如果短时间内出现大量 4625 事件，可能说明有人正在尝试暴力破解 Windows 登录密码。
+
+使用 PowerShell 查询失败登录：
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4625
+} -MaxEvents 20
+
+
+
+
+
+
+
+
+
+
+windowsforensics.net
+
+
+九、实战实验：Linux 系统安全加固
+接下来使用你的 Rocky Linux 9.8 虚拟机进行实战。
+
+建议使用普通实验虚拟机，不要直接在生产服务器操作。
+实验一：检查系统安全状态
+执行：
+# 1. 查看系统版本
+cat /etc/rocky-release
+
+# 2. 查看内核版本
+uname -r
+
+# 3. 查看当前登录用户
+whoami
+
+# 4. 查看 SELinux 状态
+getenforce
+
+# 5. 查看防火墙状态
+systemctl status firewalld
+
+# 6. 查看监听端口
+ss -tulnp
+
+# 7. 查看运行中的服务
+systemctl list-units --type=service --state=running
+
+# 8. 查看系统更新
+dnf check-update
+
+
+实验二：创建普通用户并测试权限
+创建用户：
+useradd security_test
+passwd security_test
+
+
+查看用户信息：
+id security_test
+
+
+创建一个测试文件：
+touch /tmp/security.txt
+
+
+设置权限：
+chmod 600 /tmp/security.txt
+
+
+查看权限：
+ls -l /tmp/security.txt
+
+
+切换用户：
+su - security_test
+
+
+尝试读取：
+cat /tmp/security.txt
+
+
+应该会发现普通用户无法读取该文件。
+实验三：开启 auditd 监控
+安装并启动：
+dnf install audit -y
+systemctl enable --now auditd
+
+
+添加监控：
+auditctl -w /etc/passwd -p wa -k passwd_change
+
+
+查看规则：
+auditctl -l
+
+
+退出实验用户，使用 root 在实验环境中修改 /etc/passwd，然后查询：
+ausearch -k passwd_change
+
+
+观察审计记录。
+实验四：检查 SSH 安全配置
+查看当前 SSH 配置：
+sshd -T | grep -E 'permitrootlogin|passwordauthentication|pubkeyauthentication'
+
+
+重点理解：
+- 是否允许 root 远程登录。
+- 是否允许密码认证。
+- 是否启用了公钥认证。
+不要为了完成实验直接关闭 SSH 密码登录，必须先确认密钥登录有效。
+十、本节课知识总结
+本节课学习了四个重要方向：
+1. 漏洞管理
+
+了解缓冲区溢出、权限提升、RCE、DoS 等常见漏洞。
+2. 补丁管理
+
+使用 dnf、Windows Update 修复操作系统安全漏洞。
+3. 系统安全加固
+
+通过 SSH、SELinux、防火墙、用户权限控制减少系统攻击面。
+4. 系统安全审计
+
+使用 journalctl、auditd、Windows 事件查看器追踪系统活动。
+十一、本节课练习题
+课后测试
+8/8 已作答
+
+1. Linux 中用于更新系统软件包的命令是什么？
+
+A. apt update
+
+B. dnf update
+
+C. chmod update
+
+D. systemctl update
+
+回答错误，正确答案：B
+
+Rocky Linux 9 使用 dnf update 更新软件包。
+
+
+
+2. Linux 中哪个用户拥有系统最高权限？
+
+A. admin
+
+B. user
+
+C. root
+
+D. guest
+
+回答正确
+
+root 是 Linux 系统的超级管理员账户。
+
+
+
+3. SELinux 的 Enforcing 模式代表什么？
+
+A. 关闭安全策略
+
+B. 只记录违规
+
+C. 强制执行安全策略
+
+D. 删除安全策略
+
+回答正确
+
+Enforcing 会强制执行 SELinux 安全策略。
+
+
+
+4. Linux 中哪个工具用于系统安全审计？
+
+A. auditd
+
+B. ifconfig
+
+C. ping
+
+D. curl
+
+回答正确
+
+auditd 是 Linux Audit Framework 的审计服务。
+
+
+
+5. Windows 中 4625 事件代表什么？
+
+A. 登录成功
+
+B. 登录失败
+
+C. 创建用户
+
+D. 删除用户
+
+回答正确
+
+4625 表示登录失败，可用于调查暴力破解行为。
+
+
+
+6. 什么是最小权限原则？
+
+A. 所有人使用 root
+
+B. 用户只获得完成工作所需的最低权限
+
+C. 关闭所有账户
+
+D. 所有文件都设置 777
+
+回答正确
+
+最小权限原则可以减少权限滥用和攻击造成的影响。
+
+
+
+7. Linux 中查看监听端口常用什么命令？
+
+A. ss -tulnp
+
+B. ls -la
+
+C. pwd
+
+D. whoami
+
+回答正确
+
+ss -tulnp 可以查看 TCP/UDP 监听端口及进程信息。
+
+
+
+8. RCE 漏洞的主要危害是什么？
+
+A. 远程代码执行
+
+B. 磁盘自动扩容
+
+C. 自动更新系统
+
+D. 提高网络带宽
+
+回答正确
+
+RCE 允许攻击者在目标系统上执行代码，危害通常非常严重。
+
+
+87.5 分
+答对 7 / 8 题
+重新答题
+十二、下一课预告
+第13课
+漏洞原理与漏洞扫描
+学习内容：
+- CVE 漏洞编号与 CVSS 评分
+- 漏洞数据库与漏洞信息查询
+- Nessus 漏洞扫描器
+- OpenVAS / Greenbone
+- Nmap 漏洞检测脚本（NSE）
+- 漏洞扫描结果分析
+- 漏洞验证与修复建议
+
+
+
+
+
+
+
+
+bsi.bund.de
+
+
+
+本节课的核心思想： 一个合格的白帽黑客不仅要知道如何利用漏洞，更要知道漏洞产生的原因、如何修复漏洞，以及如何通过日志找到攻击留下的痕迹。

@@ -1,0 +1,959 @@
+第18课：Apache Flink 基础架构与集群部署
+大数据课程 · 第18课
+ 架构与实战
+
+
+本节课开始进入 Apache Flink 实时计算技术。
+
+前面我们已经学习了：
+- Hadoop：分布式存储与离线计算基础。
+- HDFS：分布式文件存储。
+- YARN：集群资源管理。
+- Spark：批处理、流处理、Structured Streaming。
+- Kafka：分布式消息队列、实时数据传输。
+接下来学习 Flink，它是大数据实时计算领域非常重要的框架。
+
+本节课重点不是马上写 Flink 程序，而是先搞清楚：Flink 是什么、集群由什么组成、如何部署、如何运行任务。
+一、本节课学习目标
+序号	学习内容	掌握目标
+1	Flink 基本概念	理解 Flink 的用途
+2	Flink 架构	理解 JobManager、TaskManager
+3	Flink 任务执行流程	理解 Job、Task、Slot
+4	Standalone 集群	掌握独立集群部署
+5	YARN 部署模式	理解 Flink 如何使用 YARN
+6	Kubernetes 部署模式	理解 Flink 如何运行在 K8s
+7	Web UI 与运维	能够查看集群和任务状态
+
+
+二、Apache Flink 是什么？
+
+
+
+
+
+
+
+
+
+
+Apache Flink
+
+Apache Flink 是一个开源的分布式计算框架，主要用于处理实时数据流，也支持批处理。
+
+核心特点：低延迟、高吞吐、状态管理、故障恢复。
+
+Flink 官方网站
+
+
+先通过一个实际场景理解。
+
+假设你经营一个电商平台，每天产生大量交易数据：
+用户下单
+   |
+   v
+订单系统
+   |
+   v
+Kafka
+   |
+   v
+实时计算
+   |
+   +------> 实时销售额
+   |
+   +------> 商品销量排行
+   |
+   +------> 用户行为分析
+   |
+   +------> 异常订单检测
+
+
+例如：
+
+每秒有 10,000 笔订单进入 Kafka。
+
+你希望实时统计：
+- 最近 1 分钟销售额。
+- 每个商品的销量。
+- 每个地区的订单数量。
+- 用户实时消费行为。
+Flink 就可以消费 Kafka 中的数据，进行实时计算，再将结果写入 Redis、MySQL、Kafka 或其他存储系统。
+2.1 Flink 和 Spark 有什么区别？
+这是必须理解的一个知识点。
+对比项目	Spark	Flink
+核心特点	通用分布式计算	流处理优先
+流处理	Structured Streaming	原生流处理
+执行模型	微批为主，也支持连续处理	逐条事件处理为主
+延迟	通常为毫秒至秒级	可达到毫秒级
+状态管理	支持	强大的状态管理
+事件时间	支持	原生支持
+Checkpoint	支持	原生支持
+典型应用	离线分析、流计算	实时风控、实时监控
+
+注意：
+
+Spark Structured Streaming 主要采用 Micro-Batch（微批处理）模式。
+
+例如每隔 1 秒处理一批数据：
+Kafka 数据流：
+
+A B C D E F G H I J
+
+Spark：
+
+第1批：A B C
+第2批：D E F
+第3批：G H I
+
+每批处理完成后输出结果
+
+
+Flink 则可以逐条处理：
+Kafka 数据流：
+
+A B C D E F G H I J
+
+Flink：
+
+A -> 处理
+B -> 处理
+C -> 处理
+D -> 处理
+E -> 处理
+
+
+这就是 Flink 非常适合低延迟实时计算的原因。
+
+不过，两者的性能和延迟都与配置、数据源、算子和运行环境有关，不能简单认为 Flink 永远比 Spark 快。
+
+三、Flink 集群整体架构
+这是本节课最重要的部分。
+
+Flink 集群主要由两个核心角色组成：
+1. JobManager：任务管理器。
+2. TaskManager：任务执行器。
+
+
+
+
+
+
+
+
+infoworld.com
+
+
+先记住一句话：
+
+JobManager 负责管理任务，TaskManager 负责执行任务。
+3.1 JobManager 是什么？
+JobManager 可以理解为 Flink 集群的总调度中心。
+
+主要负责：
+功能	说明
+Job 调度	接收和调度计算任务
+任务管理	管理 Job 的生命周期
+资源协调	协调 TaskManager 提供的 Slot
+故障恢复	任务失败后协调恢复
+Checkpoint	协调分布式状态快照
+
+举个例子：
+
+你提交一个实时订单统计程序：
+flink run OrderStatistics.jar
+
+
+JobManager 会负责：
+1. 接收你的任务。
+2. 分析任务执行计划。
+3. 确定需要多少执行资源。
+4. 将任务分配给 TaskManager。
+5. 监控任务执行状态。
+可以把它理解为公司的项目经理。
+
+项目经理不一定亲自干活，而是负责分配任务、协调资源、处理故障。
+3.2 TaskManager 是什么？
+TaskManager 是真正执行计算任务的工作节点。
+
+例如：
+TaskManager 1
+  |
+  +-- Kafka Source
+  |
+  +-- 数据过滤
+  |
+  +-- 数据转换
+
+TaskManager 2
+  |
+  +-- 数据聚合
+  |
+  +-- 数据统计
+
+TaskManager 3
+  |
+  +-- 写入 Redis
+
+
+TaskManager 主要负责：
+- 接收 JobManager 分配的计算任务。
+- 执行数据读取。
+- 执行数据转换。
+- 执行数据聚合。
+- 执行数据写入。
+- 管理计算过程中产生的状态。
+注意：实际任务如何拆分和分配，取决于 Flink 的执行图、并行度和可用资源，并不一定按照上述固定方式分布。
+3.3 JobManager 和 TaskManager 的关系
+JobManager
+
+接收任务 · 调度任务 · 管理任务
+
+分配任务、协调资源
+
+TaskManager 1
+
+执行计算任务
+
+
+TaskManager 2
+
+执行计算任务
+
+
+TaskManager 3
+
+执行计算任务
+
+
+
+三个 TaskManager 共同提供计算资源。
+
+例如：
+master：
+    JobManager
+
+worker1：
+    TaskManager
+
+worker2：
+    TaskManager
+
+
+这与之前搭建 Hadoop、Spark 集群时的 Master / Worker 思想很相似。
+
+但注意：Flink 的 JobManager 和 TaskManager 是 Flink 自己的角色，不等于 Hadoop 的 NameNode 和 DataNode，也不等于 YARN 的 ResourceManager 和 NodeManager。
+四、Task Slot：Flink 的计算资源单位
+理解 TaskManager 后，还必须理解一个概念：Task Slot（任务槽）。
+
+Task Slot 是 TaskManager 分配计算任务的基本资源单位。
+
+举个例子：
+
+假设我们有一台 worker1：
+worker1
+  |
+  +-- TaskManager
+         |
+         +-- Slot 0
+         |
+         +-- Slot 1
+         |
+         +-- Slot 2
+         |
+         +-- Slot 3
+
+
+这台 TaskManager 配置了 4 个 Slot。
+
+意味着它可以为最多 4 个并行 SubTask 提供执行位置（实际还要考虑算子链、Slot Sharing 等机制）。
+4.1 Slot 和 Parallelism（并行度）
+假设我们有一个订单统计程序：
+Kafka Source
+     |
+     v
+数据过滤
+     |
+     v
+数据聚合
+     |
+     v
+写入 Redis
+
+
+现在设置并行度为 4：
+env.setParallelism(4);
+
+
+那么每个算子可能拆分为 4 个并行 SubTask：
+
+
+
+
+
+
+
+
+confucianzuoyuan.github.io
+
+
+假设集群有：
+节点	TaskManager	Slot 数量
+worker1	TM1	4
+worker2	TM2	4
+worker3	TM3	4
+合计	3个	12
+
+那么集群总共有 12 个 Slot。
+
+如果一个 Job 的并行度为 4，通常需要 4 个并行执行位置；如果多个算子可以共享 Slot，则它们不一定需要各自独占一个 Slot。
+
+这里有三个概念一定要区分：
+名称	含义
+TaskManager	任务执行进程
+Slot	TaskManager 提供的资源位置
+Parallelism	算子的并行度
+
+记忆方法：
+- TaskManager：工厂。
+- Slot：工厂里的工作岗位。
+- Parallelism：同时安排多少份并行工作。
+4.2 集群 Slot 怎么计算？
+公式很简单：
+\[
+总Slot数 = TaskManager数量 \times 每个TaskManager的Slot数量
+\]
+
+例如：
+
+3 台机器，每台 TaskManager 配置 4 个 Slot：
+\[
+3 \times 4 = 12
+\]
+
+集群总共 12 个 Slot。
+
+注意：Slot 不是 CPU 核心，也不等于一个独立 JVM。多个 Slot 通常共享同一个 TaskManager JVM 的部分资源，例如网络连接和 JVM 进程。
+
+官方架构说明：Flink Architecture。
+
+五、Flink 任务提交与执行流程
+现在我们把前面的知识串起来。
+
+假设你开发了一个 Java 程序：
+public class OrderJob {
+
+    public static void main(String[] args) throws Exception {
+
+        StreamExecutionEnvironment env =
+            StreamExecutionEnvironment.getExecutionEnvironment();
+
+        // 读取 Kafka 数据
+        // 数据过滤
+        // 数据统计
+        // 写入 Redis
+
+        env.execute("OrderStatistics");
+    }
+}
+
+
+编译打包：
+OrderJob.jar
+
+
+提交任务：
+./bin/flink run OrderJob.jar
+
+
+具体执行过程：
+1. 开发人员提交程序
+   
+   通过 Flink Client 提交 OrderJob.jar。
+2. Client 生成 JobGraph
+   
+   将程序转换为 Flink 可以执行的任务图。
+3. JobManager 接收任务
+   
+   Dispatcher 接收提交请求，JobMaster 负责具体 Job 的执行协调。
+4. 分配 Task Slot
+   
+   根据任务并行度和可用资源分配执行位置。
+5. TaskManager 执行
+   
+   执行 Kafka 数据读取、过滤、聚合等算子。
+6. 输出计算结果
+   
+   写入 Redis、MySQL、Kafka 等系统。
+
+这里补充一个知识点：
+
+Flink Client 不一定需要一直运行。
+- Attached Mode：提交程序后，Client 保持连接，可以查看任务执行进度。
+- Detached Mode：提交后 Client 可以退出，任务继续在集群中运行。
+这就是为什么你有时执行 Flink 命令后，终端会一直等待，而有时提交成功就直接返回。
+GitHub+1
+
+
+六、Flink 三种集群部署模式
+接下来进入部署架构。
+
+Flink 常见的部署方式有：
+1. Standalone：独立集群。
+2. YARN：运行在 Hadoop YARN 上。
+3. Kubernetes：运行在 K8s 上。
+它们的计算核心都是 JobManager 和 TaskManager，区别在于谁负责提供和管理运行资源。
+6.1 Standalone 独立集群部署
+适合本课程动手实践
+Standalone 就是 Flink 自己管理自己的集群。
+
+不需要依赖 Hadoop YARN，也不需要 Kubernetes。
+
+例如：
+master：192.168.79.10
+JobManager
+
+worker1
+
+192.168.79.11
+TaskManager
+
+
+worker2
+
+192.168.79.12
+TaskManager
+
+
+
+
+这就是我们后续要搭建的 Flink 集群。
+第一步：规划环境
+使用之前 Hadoop、Spark 课程规划的三台 Rocky Linux：
+主机名	IP	Flink 角色
+master	192.168.79.10	JobManager
+worker1	192.168.79.11	TaskManager
+worker2	192.168.79.12	TaskManager
+
+要求：
+- 三台机器网络互通。
+- 配置好主机名解析。
+- 安装兼容版本的 JDK。
+- 配置 SSH 免密登录。
+- 三台机器时间同步。
+注意：Flink 的 JDK 版本、发行包版本需要统一规划，不要随意混用不同版本。
+第二步：下载 Flink
+在 master 上操作：
+
+进入官方下载页面：
+Apache Flink 官方下载下载对应的二进制发行包，解压：
+tar -xzf flink-*.tgz
+
+
+例如：
+mv flink-* /opt/flink
+
+
+配置环境变量：
+vi /etc/profile
+
+
+添加：
+export FLINK_HOME=/opt/flink
+export PATH=$PATH:$FLINK_HOME/bin
+
+
+生效：
+source /etc/profile
+
+
+检查：
+flink --version
+
+
+第三步：配置 Flink 集群
+进入配置目录：
+cd /opt/flink/conf
+
+
+编辑 config.yaml：
+jobmanager.rpc.address: master
+
+jobmanager.bind-host: 0.0.0.0
+
+rest.address: master
+
+rest.bind-address: 0.0.0.0
+
+jobmanager.memory.process.size: 1600m
+
+taskmanager.memory.process.size: 1728m
+
+taskmanager.numberOfTaskSlots: 2
+
+parallelism.default: 2
+
+
+这里重点理解：
+参数	作用
+jobmanager.rpc.address	JobManager 地址
+jobmanager.bind-host	JobManager 监听地址
+rest.address	Web UI 和 REST 服务地址
+jobmanager.memory.process.size	JobManager 进程内存
+taskmanager.memory.process.size	TaskManager 进程内存
+taskmanager.numberOfTaskSlots	每个 TaskManager 的 Slot 数
+parallelism.default	默认并行度
+
+这里先设置每个 TaskManager 2 个 Slot。
+
+因此：
+worker1：2 Slots
+worker2：2 Slots
+
+集群总计：4 Slots
+
+
+第四步：配置 Worker 节点
+编辑：
+vi /opt/flink/conf/workers
+
+
+内容：
+worker1
+worker2
+
+
+这个文件用于 Standalone 启动脚本确定要启动 TaskManager 的 Worker 主机。
+第五步：分发 Flink 安装目录
+在 master 上执行：
+scp -r /opt/flink root@worker1:/opt/
+scp -r /opt/flink root@worker2:/opt/
+
+
+注意：实际还需要在 worker1、worker2 配置相同的环境变量，并确保 Java 环境一致。
+第六步：启动 Flink 集群
+在 master 执行：
+cd /opt/flink
+
+./bin/start-cluster.sh
+
+
+查看进程：
+jps
+
+
+预期：
+master
+StandaloneSessionClusterEntrypoint
+
+
+worker1
+TaskManagerRunner
+
+
+worker2
+TaskManagerRunner
+
+
+实际进程名称会随 Flink 版本和启动方式有所不同。
+
+第七步：访问 Flink Web UI
+**http://192.168.79.10:8081**
+
+
+
+
+
+
+
+
+
+metricfire.com
+
+
+你可以看到：
+- 集群是否正常运行。
+- JobManager 是否正常。
+- TaskManager 数量。
+- Slot 总数量。
+- 正在执行的 Job。
+- 已完成和失败的 Job。
+如果页面显示：
+TaskManagers: 2
+
+Total Task Slots: 4
+
+Available Task Slots: 4
+
+
+说明：
+- 两个 TaskManager 已经注册。
+- 每个 TaskManager 提供两个 Slot。
+- 当前四个 Slot 全部空闲。
+Web UI 展示内容以实际 Flink 版本为准。
+第八步：关闭集群
+./bin/stop-cluster.sh
+
+
+Standalone 的部署逻辑到这里就基本掌握了。
+
+6.2 YARN 模式部署
+前面我们已经学习了 Hadoop YARN。
+
+现在考虑一个问题：
+
+既然 Hadoop 集群已经有了 YARN，能不能让 Flink 直接使用 YARN 的计算资源？
+
+答案是可以。
+
+
+
+
+
+
+
+
+alibaba-cloud.medium.com
+
+
+架构：
+             Hadoop 集群
+                  |
+                  v
+          YARN ResourceManager
+                  |
+          +-------+-------+
+          |               |
+          v               v
+      NodeManager     NodeManager
+          |               |
+          v               v
+      Flink运行容器    Flink运行容器
+          |               |
+      TaskManager      TaskManager
+          |
+      JobManager
+
+
+这里要区分两个管理系统：
+系统	负责什么
+YARN ResourceManager	管理整个 Hadoop 集群资源
+Flink JobManager	管理 Flink 任务执行
+
+例如：
+
+你提交一个 Flink 实时计算任务。
+
+YARN 负责：
+1. 检查集群资源。
+2. 分配 CPU 和内存。
+3. 启动运行容器。
+Flink 负责：
+1. 接收计算任务。
+2. 分配 Flink Slot。
+3. 执行数据处理。
+4. 管理计算状态。
+YARN 是资源管理平台，Flink 是计算引擎。
+YARN 部署的优势
+- 不需要单独维护一套 Flink Worker 集群。
+- 可以和 Hadoop、Spark 共用 YARN 资源管理体系。
+- 可以根据任务需要申请计算资源。
+- 适合已经建设 Hadoop 大数据平台的企业。
+两种常见模式
+Session Mode
+
+提前启动一个 Flink 集群，多个任务可以提交到这个集群。
+YARN
+  |
+  v
+Flink Session Cluster
+  |
+  +---- Job A
+  |
+  +---- Job B
+  |
+  +---- Job C
+
+
+Application Mode
+
+每个应用单独创建自己的 Flink 集群。
+YARN
+  |
+  +---- Flink Application A
+  |
+  +---- Flink Application B
+  |
+  +---- Flink Application C
+
+
+这样可以提供更好的应用资源隔离。
+
+注意：不同 Flink 版本对部署模式、命令行参数和 YARN 集成方式存在差异，后续实际部署时要按照选定版本的官方文档操作。
+
+官方文档：Flink on YARN。
+GitHub+1
+
+
+6.3 Kubernetes 模式部署
+这个你应该比较熟悉了，因为前面已经搭建过 Kubernetes 三节点集群。
+
+Flink 也支持运行在 Kubernetes 上。
+
+
+
+
+
+
+
+
+flink.apache.org
+
+
+架构：
+             Kubernetes
+                  |
+             kube-apiserver
+                  |
+             Flink 集群
+                  |
+          +-------+-------+
+          |               |
+          v               v
+     JobManager Pod   TaskManager Pod
+                          |
+                    TaskManager Pod
+                          |
+                    TaskManager Pod
+
+
+这里：
+Kubernetes	Flink
+Pod	JobManager / TaskManager 的运行载体
+Deployment / Operator 等	管理应用生命周期
+Service	提供访问入口
+ConfigMap	保存配置
+Secret	保存敏感配置
+PVC	提供持久化存储
+
+例如：
+flink-jobmanager
+    Pod
+
+flink-taskmanager-1
+    Pod
+
+flink-taskmanager-2
+    Pod
+
+
+可以通过 Kubernetes 管理 Flink 集群的运行环境。
+Kubernetes 部署的优势
+1. 利用 K8s 进行容器化管理。
+2. 可以结合 Kubernetes 调度机制分配资源。
+3. 可以利用 ConfigMap、Secret、PVC。
+4. 可以结合 Flink Kubernetes Operator 实现应用生命周期管理。
+5. 可以与其他微服务部署在同一个 Kubernetes 平台。
+Flink 和 Kubernetes 是什么关系？
+这里容易产生一个误区：
+
+Kubernetes 并不负责执行 Flink 的数据计算。
+
+它负责：
+- 创建 Pod。
+- 分配运行节点。
+- 管理容器生命周期。
+- 监控容器状态。
+- 重启异常容器。
+真正处理 Kafka 数据、执行过滤聚合的仍然是 Flink TaskManager。
+
+官方文档：Flink Native Kubernetes Deployment。
+
+七、三种部署模式对比
+现在把三种部署方式放在一起：
+对比项目	Standalone	YARN	Kubernetes
+资源管理	Flink 自身	YARN	K8s
+运行环境	Linux JVM	YARN 容器	Kubernetes Pod
+是否需要 Hadoop	不需要	需要 YARN	不需要
+是否需要 K8s	不需要	不需要	需要
+资源调度	静态配置为主	YARN 分配	K8s 调度
+适用场景	学习、小型独立集群	Hadoop 大数据平台	云原生平台
+
+我的建议是按照以下顺序学习：
+1. Standalone：先搞懂 Flink 本身。
+2. YARN：学习与 Hadoop 集群整合。
+3. Kubernetes：学习容器化部署和企业级管理。
+
+八、Flink 集群常用运维命令
+这部分建议加入你的 WinLinuxTool Linux 命令库。
+命令名称	命令示例	作用
+启动 Flink 集群	./bin/start-cluster.sh	启动集群
+关闭 Flink 集群	./bin/stop-cluster.sh	关闭集群
+查看 Flink 版本	flink --version	查看版本
+查看集群进程	jps	查看 Java 进程
+提交 Flink Job	flink run job.jar	提交计算任务
+查看运行中的 Job	flink list	查看任务
+取消 Flink Job	flink cancel JobID	取消任务
+查看帮助	flink --help	查看命令帮助
+
+查看日志：
+cd /opt/flink/log
+
+ls -lh
+
+
+查看 TaskManager 日志：
+tail -f flink-*-taskexecutor-*.log
+
+
+查看 JobManager 日志：
+tail -f flink-*-standalonesession-*.log
+
+
+具体日志文件名可能因版本和部署模式有所不同。
+九、Standalone 部署容易出现的问题
+实际部署时，需要重点检查下面几个地方。
+问题	排查方向
+Worker 无法启动	SSH 免密、主机名解析
+TaskManager 无法注册	JobManager RPC 地址、网络
+Web UI 无法访问	8081 端口、防火墙
+没有可用 Slot	TaskManager 是否正常注册、Slot 配置
+提交任务失败	JDK、依赖、内存配置
+任务运行一段时间后失败	TaskManager 日志、内存、Checkpoint
+
+特别注意：
+
+Standalone 的 start-cluster.sh 需要通过 SSH 启动远程 Worker，因此 master 必须能够免密 SSH 登录 worker1 和 worker2。
+
+另外，课程中规划的三台大数据机器是：
+master   192.168.79.10
+worker1  192.168.79.11
+worker2  192.168.79.12
+
+
+它们可以继续承担 Hadoop、Spark、Kafka、Flink 的学习实验。
+
+你之前搭建的 Kubernetes 集群则是另一套集群，不要把两套集群的 Master、Worker 角色混淆。
+
+十、本节课知识总结
+把本节课最重要的知识整理一下。
+Flink 核心架构
+JobManager
+
+任务调度、资源协调、Checkpoint 协调、故障恢复
+
+
+TaskManager 1
+
+Slot 0、Slot 1
+
+
+TaskManager 2
+
+Slot 0、Slot 1
+
+
+
+
+三种部署模式
+- Standalone：Flink 自己管理集群。
+- YARN：借助 Hadoop YARN 管理资源。
+- Kubernetes：借助 K8s 管理容器和资源。
+
+本节课必须记住的六个概念：
+概念	一句话理解
+JobManager	Flink 集群的任务管理中心
+TaskManager	真正执行计算的工作节点
+Task Slot	执行任务的资源单位
+Parallelism	算子的并行度
+Standalone	独立部署 Flink
+YARN / Kubernetes	使用外部资源管理平台部署 Flink
+
+十一、本节课学习检查
+检验一下是否真正理解了。
+课后测试
+4/4 已作答
+
+1. Flink 集群中，哪个组件负责真正执行数据计算？
+
+JobManager
+
+TaskManager
+
+ResourceManager
+
+回答正确
+
+TaskManager 执行具体的计算任务，JobManager 负责协调和管理。
+
+
+
+2. 3 个 TaskManager，每个配置 2 个 Slot，集群总共有多少 Slot？
+
+3 个
+
+5 个
+
+6 个
+
+回答正确
+
+3 × 2 = 6 个 Slot。
+
+
+
+3. 如果 Flink 部署在 Hadoop YARN 上，谁负责集群资源分配？
+
+Flink TaskManager
+
+YARN ResourceManager
+
+Kafka Broker
+
+回答正确
+
+YARN ResourceManager 负责分配集群资源，Flink 负责计算任务管理。
+
+
+
+4. Flink 部署在 Kubernetes 上，真正执行数据计算的是谁？
+
+kube-apiserver
+
+Kubernetes Scheduler
+
+Flink TaskManager
+
+回答正确
+
+Kubernetes 负责容器调度和管理，Flink TaskManager 执行数据计算。
+
+
+提交答案4 / 4 分
+重新测试
+
+十二、下一课学习内容
+下一课 · 第19课
+Flink DataStream API 编程开发
+核心学习内容：
+1. DataStream 编程模型
+2. Source 数据源
+3. Transformation 数据转换
+4. Sink 数据输出
+5. Map、FlatMap、Filter
+6. KeyBy、Reduce、Process
+7. Java 实时数据处理实战
+
+
+
+
+
+
+
+
+medium.com
+
+
+
+下一课我们就开始真正编写 Flink Java 程序，让 Kafka 中的数据进入 Flink，经过实时过滤、转换、聚合，最后输出计算结果。
+
+建议先把第18课的架构知识掌握，再进入代码开发。

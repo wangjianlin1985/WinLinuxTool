@@ -1,0 +1,1242 @@
+第11课：HBase 分布式 NoSQL 数据库部署
+企业级大数据平台课程
+ 第11 / 30课
+
+
+本节课我们开始学习 Hadoop 生态中的另一个重要组件：HBase 分布式 NoSQL 数据库。
+
+前面我们已经部署了：
+- Hadoop HDFS：分布式文件存储。
+- Hadoop YARN：分布式资源管理。
+- MapReduce：分布式批处理计算。
+- Hive：数据仓库和 SQL 查询。
+- Spark：分布式内存计算。
+现在增加 HBase，组成更加完整的大数据平台。
+
+本课不只是安装 HBase，还要真正理解 HBase 如何利用 HDFS 存储数据、如何利用 ZooKeeper 管理集群，以及 HMaster 和 RegionServer 如何协同工作。
+
+一、HBase 是什么？
+1. HBase 的定义
+HBase 是一个基于 HDFS 构建的分布式、面向列族（Column Family）的 NoSQL 数据库。
+
+它具有以下特点：
+1. 支持海量数据存储。
+2. 支持分布式横向扩展。
+3. 支持数据自动分区。
+4. 支持随机实时读写。
+5. 支持数十亿行、百万列规模的数据存储。
+6. 支持多版本数据。
+可以简单理解为：
+
+HDFS 负责存储海量文件，HBase 负责管理海量数据记录。
+
+例如，我们有一个电商平台，需要存储用户信息：
+用户ID	姓名	手机号	注册时间
+10001	张三	13800000001	2026-01-01
+10002	李四	13800000002	2026-01-02
+10003	王五	13800000003	2026-01-03
+
+如果数据只有几万条，MySQL 完全可以胜任。
+
+但如果有几十亿用户、每天产生数十亿条行为记录，就可能需要分布式数据库。
+
+HBase 就是解决这类海量数据存储和随机访问问题的技术之一。
+2. HBase 与 MySQL 的区别
+对比项目	MySQL	HBase
+数据库类型	关系型数据库	NoSQL 数据库
+数据模型	二维关系表	多维稀疏表
+SQL	支持	原生不支持完整 SQL
+数据规模	通常适合中小到大型业务库	适合海量分布式数据
+横向扩展	相对复杂	原生支持分布式扩展
+事务	支持丰富事务	主要提供行级事务语义
+查询方式	SQL 查询	RowKey、Scan、过滤器等
+底层存储	数据文件	HDFS
+
+注意：HBase 并不是 MySQL 的替代品。
+
+两者解决的问题不同，企业中完全可以同时使用。
+
+二、HBase 的整体架构
+这是本节课最重要的知识点。
+1. 核心组件
+HBase 主要由四个部分组成：
+组件	作用
+HMaster	管理 HBase 集群
+RegionServer	实际处理数据读写
+ZooKeeper	集群协调与服务发现
+HDFS	底层分布式数据存储
+
+它们之间的关系：
+
+
+
+
+
+
+
+
+docs.tecnisys.com.br
+
+
+HMaster：主节点
+HMaster 是 HBase 的管理节点。
+
+主要负责：
+- 管理 RegionServer。
+- 管理表的创建和删除。
+- 负责 Region 分配。
+- 监控 RegionServer 状态。
+- RegionServer 故障后的恢复与重新分配。
+注意：
+
+HMaster 通常不直接处理客户端的数据读写请求。
+
+真正的数据读写主要由 RegionServer 完成。
+RegionServer：数据节点
+RegionServer 是 HBase 真正处理数据的工作节点。
+
+它负责：
+- 接收客户端读写请求。
+- 管理 Region。
+- 管理 MemStore。
+- 管理 BlockCache。
+- 将数据持久化到 HDFS。
+例如：
+
+用户向 HBase 写入一条用户信息：
+RowKey: 10001
+
+info:name = 张三
+info:phone = 13800000001
+
+
+客户端找到对应的 RegionServer。
+
+RegionServer 接收数据，将写入内容记录到 WAL，并写入 MemStore，后续再通过 Flush 将数据写入 HDFS。
+ZooKeeper：协调服务
+ZooKeeper 在 HBase 中主要负责：
+- 保存集群协调信息。
+- 帮助客户端发现 HMaster。
+- 维护 RegionServer 注册信息。
+- 协调集群状态。
+- 辅助故障检测。
+可以把 ZooKeeper 理解为 HBase 集群的协调中心。
+
+注意：ZooKeeper 不负责存储 HBase 的业务数据。
+HDFS：底层存储
+HBase 使用 HDFS 存储数据文件。
+
+例如：
+HDFS
+└── hbase
+    ├── data
+    │   └── default
+    │       └── user_info
+    │           ├── region_001
+    │           │   └── info
+    │           │       └── StoreFile
+    │           └── region_002
+    │               └── info
+    │                   └── StoreFile
+    ├── WALs
+    └── archive
+
+
+上面是帮助理解的简化结构，实际目录结构会更加复杂。
+
+重点：HBase 的业务数据最终存储在 HDFS 中，而不是存储在 ZooKeeper 中。
+
+三、理解 HBase 的数据模型
+HBase 和 MySQL 最大的区别之一就是数据模型。
+
+HBase 使用：
+- Namespace：命名空间。
+- Table：表。
+- RowKey：行键。
+- Column Family：列族。
+- Column Qualifier：列限定符。
+- Timestamp：时间戳。
+- Cell：单元格。
+例如创建一张用户表：
+user_info
+
+
+包含两个列族：
+info
+address
+
+
+数据结构：
+
+
+
+
+
+
+
+
+cloud.tencent.com
+
+
+对应数据：
+RowKey	info:name	info:phone	address:city
+10001	张三	13800000001	北京
+10002	李四	13800000002	上海
+10003	王五	13800000003	深圳
+
+这里需要特别理解：
+info:name
+
+
+它实际上由两部分组成：
+info      name
+列族       列限定符
+
+
+HBase 的列是可以动态增加的，不需要像 MySQL 一样提前定义每个列。
+
+但是，列族通常需要在建表时定义。
+
+另外，HBase 是稀疏存储的：某一行没有某个列，不需要为它存储 NULL 占位。
+1. Region 是什么？
+这是另一个非常重要的概念。
+
+假设一张 HBase 表有 10 亿条记录。
+
+如果所有数据都由一台服务器处理，显然会出现性能瓶颈。
+
+因此 HBase 会把一张表按照 RowKey 范围拆分成多个 Region。
+
+例如：
+user_info 表
+Region 1
+
+RowKey：000001 ～ 333333
+RegionServer 1
+
+Region 2
+
+RowKey：333334 ～ 666666
+RegionServer 2
+
+Region 3
+
+RowKey：666667 ～ 999999
+RegionServer 3
+
+
+一张表可以有多个 Region。
+
+一个 Region 在同一时刻由一个 RegionServer 负责服务。
+
+随着数据量增长，Region 可以继续分裂，分配到不同 RegionServer。
+
+这就是 HBase 能够横向扩展的重要原因。
+
+四、本课程的三台服务器规划
+我们继续沿用之前已经搭建好的三台 Rocky Linux 9.8 服务器，不重新安装 Hadoop，也不重新格式化 HDFS。
+1. 集群规划
+主机名	IP 地址	本课程部署角色
+master	192.168.79.10	HMaster、ZooKeeper
+worker1	192.168.79.11	RegionServer、ZooKeeper
+worker2	192.168.79.12	RegionServer、ZooKeeper
+
+同时保留之前的 Hadoop 组件：
+服务器	已有 Hadoop 组件
+master	NameNode、ResourceManager
+worker1	DataNode、NodeManager
+worker2	DataNode、NodeManager
+
+最终架构：
+HBase 集群
+
+HMaster + 2 个 RegionServer
+
+master
+
+192.168.79.10
+HMaster
+ZooKeeper
+NameNode
+
+
+worker1
+
+192.168.79.11
+RegionServer
+ZooKeeper
+DataNode
+
+
+worker2
+
+192.168.79.12
+RegionServer
+ZooKeeper
+DataNode
+
+
+
+HDFS 分布式存储
+
+由现有 Hadoop 集群提供，不重新部署
+
+
+
+这里有一个部署上的考虑：
+
+ZooKeeper 我们采用三节点集群，而不是只在 master 上运行一个 ZooKeeper。
+
+原因是 ZooKeeper 采用多数派机制：
+- 3 个节点，允许 1 个节点故障。
+- 2 个节点，必须有 2 个节点存活才能形成多数派。
+- 1 个节点，没有高可用能力。
+因此，三台服务器都运行 ZooKeeper，能够更好地模拟企业级部署。
+2. 软件版本规划
+我们使用与你现有 Hadoop 环境兼容的版本。
+软件	版本
+操作系统	Rocky Linux 9.8
+JDK	OpenJDK 11
+Hadoop	3.4.2
+HBase	2.6.7
+ZooKeeper	3.9.x
+
+这里特别注意 HBase 版本选择。
+
+Apache 官方兼容性文档明确说明，HBase 2.6.2 及以上版本支持 Hadoop 3.4.0 及以上版本；HBase 2.6 系列也支持 JDK 11。
+
+所以我们选择 HBase 2.6.7，与已有 Hadoop 3.4.2、JDK 11 配合使用。
+
+下载时要选择 Hadoop 3 构建版本，不能随便下载普通 Hadoop 2 构建包。
+hbase.apache.org+2
+
+
+五、部署 ZooKeeper 三节点集群
+首先部署 ZooKeeper。
+
+为什么先安装 ZooKeeper？
+
+因为 HBase 启动时需要连接 ZooKeeper，如果 ZooKeeper 没有正常运行，HBase 集群就无法正常工作。
+1. 三台服务器检查环境
+分别在三台机器执行：
+java -version
+
+
+检查 Hadoop：
+hadoop version
+
+
+检查 HDFS：
+hdfs dfsadmin -report
+
+
+确认三台机器能够正常访问 HDFS。
+
+特别注意：HBase 必须能够连接到现有 NameNode，并且能够访问 HDFS DataNode。
+2. 下载 ZooKeeper
+在 master 上操作：
+cd /opt
+
+wget https://dlcdn.apache.org/zookeeper/zookeeper-3.9.4/apache-zookeeper-3.9.4-bin.tar.gz
+
+
+这里以 ZooKeeper 3.9.4 为本课安装示例。
+
+解压：
+tar -zxvf apache-zookeeper-3.9.4-bin.tar.gz
+
+
+建立软链接：
+ln -s /opt/apache-zookeeper-3.9.4-bin /opt/zookeeper
+
+
+以后统一通过：
+/opt/zookeeper
+
+
+访问 ZooKeeper。
+3. 创建数据目录
+三台机器分别执行：
+mkdir -p /opt/zookeeper/data
+mkdir -p /opt/zookeeper/logs
+
+
+本课暂时使用 root 用户完成实验部署，生产环境建议使用专门的 zookeeper 用户，并配置目录权限。
+4. 配置 zoo.cfg
+三台机器分别编辑：
+vim /opt/zookeeper/conf/zoo.cfg
+
+
+配置：
+tickTime=2000
+
+initLimit=10
+
+syncLimit=5
+
+dataDir=/opt/zookeeper/data
+
+dataLogDir=/opt/zookeeper/logs
+
+clientPort=2181
+
+maxClientCnxns=60
+
+server.1=master:2888:3888
+
+server.2=worker1:2888:3888
+
+server.3=worker2:2888:3888
+
+
+解释：
+参数	作用
+tickTime	ZooKeeper 基本时间单位
+initLimit	初始化同步超时时间
+syncLimit	Leader 与 Follower 同步超时
+dataDir	数据存储目录
+dataLogDir	事务日志目录
+clientPort	客户端连接端口
+2888	集群节点通信端口
+3888	Leader 选举端口
+
+这里有三个端口需要理解：
+- 2181：HBase 客户端及服务连接 ZooKeeper。
+- 2888：ZooKeeper 集群之间同步数据。
+- 3888：ZooKeeper 集群选举 Leader。
+5. 配置 myid
+ZooKeeper 集群中，每个节点必须有一个唯一 ID。
+
+master：
+echo 1 > /opt/zookeeper/data/myid
+
+
+worker1：
+echo 2 > /opt/zookeeper/data/myid
+
+
+worker2：
+echo 3 > /opt/zookeeper/data/myid
+
+
+注意：
+
+myid 必须和 zoo.cfg 中的 server 编号对应。
+
+例如：
+server.1=master:2888:3888
+
+
+对应：
+master/data/myid = 1
+
+
+6. 启动 ZooKeeper
+三台机器分别执行：
+/opt/zookeeper/bin/zkServer.sh start
+
+
+查看状态：
+/opt/zookeeper/bin/zkServer.sh status
+
+
+正常情况下应该看到：
+Mode: leader
+
+
+或者：
+Mode: follower
+
+
+三台服务器中：
+- 一台是 Leader。
+- 两台是 Follower。
+
+
+
+
+
+
+
+
+projectpro.io
+
+
+查看 ZooKeeper 端口：
+ss -lntp | grep -E '2181|2888|3888'
+
+
+到这里，ZooKeeper 三节点集群就部署完成了。
+
+六、部署 HBase 分布式集群
+接下来安装 HBase。
+1. 下载 HBase
+在 master 上执行：
+cd /opt
+
+
+下载 Hadoop 3 构建版本：
+wget https://dlcdn.apache.org/hbase/2.6.7/hbase-2.6.7-hadoop3-bin.tar.gz
+
+
+解压：
+tar -zxvf hbase-2.6.7-hadoop3-bin.tar.gz
+
+
+创建软链接：
+ln -s /opt/hbase-2.6.7-hadoop3 /opt/hbase
+
+
+检查：
+ls -l /opt/hbase
+
+
+统一安装目录：
+/opt/hbase
+
+
+2. 配置环境变量
+三台服务器都需要配置 HBase 环境变量。
+
+编辑：
+vim /etc/profile
+
+
+增加：
+export HBASE_HOME=/opt/hbase
+
+export PATH=$PATH:$HBASE_HOME/bin
+
+
+生效：
+source /etc/profile
+
+
+检查：
+hbase version
+
+
+预期显示：
+HBase 2.6.7
+
+
+3. 分发 HBase
+master 上执行：
+scp -r /opt/hbase-2.6.7-hadoop3 root@worker1:/opt/
+
+
+scp -r /opt/hbase-2.6.7-hadoop3 root@worker2:/opt/
+
+
+然后在 worker1 和 worker2 上分别创建软链接：
+ln -s /opt/hbase-2.6.7-hadoop3 /opt/hbase
+
+
+确保三台机器的 HBase 安装路径一致。
+
+另外，三台机器都要设置相同的环境变量。
+4. 配置 HBase 环境文件
+编辑：
+vim /opt/hbase/conf/hbase-env.sh
+
+
+增加或修改：
+export JAVA_HOME=/usr/lib/jvm/java-11-openjdk
+
+export HBASE_HOME=/opt/hbase
+
+export HBASE_MANAGES_ZK=false
+
+
+重点：
+export HBASE_MANAGES_ZK=false
+
+
+为什么设置为 false？
+
+因为我们已经单独部署了三节点 ZooKeeper 集群。
+
+不需要 HBase 再启动自己管理的 ZooKeeper 进程。
+
+这样就能实现 ZooKeeper 和 HBase 的独立管理。
+5. 配置 hbase-site.xml
+这是 HBase 最重要的配置文件之一。
+
+编辑：
+vim /opt/hbase/conf/hbase-site.xml
+
+
+配置如下：
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
+
+<configuration>
+
+    <!-- HBase 数据存储目录 -->
+    <property>
+        <name>hbase.rootdir</name>
+        <value>hdfs://master:8020/hbase</value>
+    </property>
+
+    <!-- 启用分布式模式 -->
+    <property>
+        <name>hbase.cluster.distributed</name>
+        <value>true</value>
+    </property>
+
+    <!-- ZooKeeper 集群地址 -->
+    <property>
+        <name>hbase.zookeeper.quorum</name>
+        <value>master,worker1,worker2</value>
+    </property>
+
+    <!-- ZooKeeper 端口 -->
+    <property>
+        <name>hbase.zookeeper.property.clientPort</name>
+        <value>2181</value>
+    </property>
+
+    <!-- ZooKeeper 数据存储目录 -->
+    <property>
+        <name>hbase.zookeeper.property.dataDir</name>
+        <value>/opt/zookeeper/data</value>
+    </property>
+
+    <!-- RegionServer 端口 -->
+    <property>
+        <name>hbase.regionserver.port</name>
+        <value>16020</value>
+    </property>
+
+    <!-- HMaster Web 管理端口 -->
+    <property>
+        <name>hbase.master.info.port</name>
+        <value>16010</value>
+    </property>
+
+</configuration>
+
+
+这里重点解释几个参数。
+
+hbase.rootdir
+<value>hdfs://master:8020/hbase</value>
+
+
+表示 HBase 的数据存储在 Hadoop HDFS 中。
+
+不是：
+/opt/hbase/data
+
+
+而是：
+HDFS:/hbase
+
+
+hbase.cluster.distributed
+<value>true</value>
+
+
+表示启用分布式模式。
+
+如果设置为 false，HBase 就会进入单机模式。
+
+hbase.zookeeper.quorum
+<value>master,worker1,worker2</value>
+
+
+表示 HBase 连接我们刚才部署的三个 ZooKeeper 节点。
+
+注意：这里的 master:8020 必须与你前面实际使用的 fs.defaultFS 一致。如果此前 Hadoop 配置采用的不是 8020，应以现有 Hadoop 配置为准。
+6. 配置 regionservers
+编辑：
+vim /opt/hbase/conf/regionservers
+
+
+内容：
+worker1
+worker2
+
+
+表示：
+- master 负责运行 HMaster。
+- worker1 运行 RegionServer。
+- worker2 运行 RegionServer。
+这样就形成一个主节点、两个数据节点的 HBase 集群。
+7. 同步配置
+master 执行：
+scp /opt/hbase/conf/hbase-site.xml root@worker1:/opt/hbase/conf/
+scp /opt/hbase/conf/hbase-site.xml root@worker2:/opt/hbase/conf/
+
+
+同步环境配置：
+scp /opt/hbase/conf/hbase-env.sh root@worker1:/opt/hbase/conf/
+scp /opt/hbase/conf/hbase-env.sh root@worker2:/opt/hbase/conf/
+
+
+同步 RegionServer 列表：
+scp /opt/hbase/conf/regionservers root@worker1:/opt/hbase/conf/
+scp /opt/hbase/conf/regionservers root@worker2:/opt/hbase/conf/
+
+
+还需要注意：HBase 必须使用与集群一致的 Hadoop 客户端配置和 Hadoop 3 依赖 JAR。
+
+建议在三台机器的 HBase 配置目录中都配置：
+ln -sf /opt/hadoop/etc/hadoop/core-site.xml \
+/opt/hbase/conf/core-site.xml
+
+ln -sf /opt/hadoop/etc/hadoop/hdfs-site.xml \
+/opt/hbase/conf/hdfs-site.xml
+
+
+这样 HBase 就能够读取现有 Hadoop 的 HDFS 配置。
+
+如果后续遇到 Hadoop 类找不到、方法不兼容等问题，要重点检查 HBase 的 Hadoop 依赖版本是否匹配。官方文档也特别提醒，分布式部署时需要保持 Hadoop JAR 与实际集群版本一致。
+hbase.apache.org+1
+
+
+七、启动 HBase 集群
+在正式启动之前，先检查依赖关系。
+1. 检查 HDFS
+master 执行：
+hdfs dfsadmin -report
+
+
+确保 DataNode 正常。
+
+检查 HDFS 根目录：
+hdfs dfs -ls /
+
+
+提前创建 HBase 目录：
+hdfs dfs -mkdir -p /hbase
+
+
+注意：正式部署时，应当使用专门的 HBase 服务账号，并确保它对 /hbase 有写入权限。下面启动操作也统一使用这个服务账号，不要混用 root 和普通用户。
+2. 检查 ZooKeeper
+三台机器分别执行：
+/opt/zookeeper/bin/zkServer.sh status
+
+
+必须确保：
+- master：Leader 或 Follower。
+- worker1：Leader 或 Follower。
+- worker2：Leader 或 Follower。
+三台节点必须组成正常的 ZooKeeper 集群。
+3. 启动 HBase
+在 master 上执行：
+start-hbase.sh
+
+
+这个命令会根据 HBase 配置：
+1. 启动 master 上的 HMaster。
+2. 通过 SSH 连接 worker1。
+3. 启动 worker1 上的 RegionServer。
+4. 通过 SSH 连接 worker2。
+5. 启动 worker2 上的 RegionServer。
+这里也要求启动 HBase 的账号具备到两台 Worker 的 SSH 免密登录权限。
+4. 检查进程
+master：
+jps
+
+
+预期能够看到：
+NameNode
+ResourceManager
+HMaster
+QuorumPeerMain
+
+
+worker1：
+jps
+
+
+预期能够看到：
+DataNode
+NodeManager
+RegionServer
+QuorumPeerMain
+
+
+worker2：
+jps
+
+
+预期能够看到：
+DataNode
+NodeManager
+RegionServer
+QuorumPeerMain
+
+
+注意：
+
+QuorumPeerMain 是 ZooKeeper 进程。
+
+HMaster 是 HBase 管理节点。
+
+RegionServer 是 HBase 数据处理节点。
+
+DataNode 是 Hadoop 数据存储节点。
+
+这几个进程不要混淆。
+5. 查看 HBase Web 管理界面
+打开浏览器：
+HBase Master Web UI
+
+16010
+master 上的 Web 管理端口
+
+http://192.168.79.10:16010
+
+正常情况下，你可以看到：
+- HBase Version。
+- HMaster 信息。
+- RegionServer 列表。
+- Table 信息。
+- Region 数量。
+- 集群状态。
+- 请求统计信息。
+
+
+
+
+
+
+
+
+cnblogs.com
+
+
+如果看到两个 RegionServer 都处于 Online 状态，就说明基本部署成功了。
+
+八、使用 HBase Shell 操作数据库
+接下来进行真正的数据库操作。
+
+HBase 自带一个命令行管理工具：
+hbase shell
+
+
+它类似于 MySQL 的：
+mysql
+
+
+1. 进入 HBase Shell
+在 master 执行：
+hbase shell
+
+
+正常进入后会看到：
+hbase:001:0>
+
+
+这就表示进入 HBase 命令行。
+2. 查看集群状态
+status
+
+
+查看集群信息：
+status 'detailed'
+
+
+查看当前数据库中的表：
+list
+
+
+3. 创建命名空间
+创建一个电商业务命名空间：
+create_namespace 'shop'
+
+
+查看命名空间：
+list_namespace
+
+
+4. 创建数据表
+创建用户信息表：
+create 'shop:user_info', 'info', 'address'
+
+
+这里：
+shop:user_info
+
+
+表示：
+shop        user_info
+命名空间     表名
+
+
+而：
+info
+address
+
+
+是两个列族。
+
+查看表结构：
+describe 'shop:user_info'
+
+
+5. 插入数据
+插入第一条用户记录：
+put 'shop:user_info', '10001', 'info:name', '张三'
+
+
+插入手机号：
+put 'shop:user_info', '10001', 'info:phone', '13800000001'
+
+
+插入地址：
+put 'shop:user_info', '10001', 'address:city', '北京'
+
+
+再插入第二条：
+put 'shop:user_info', '10002', 'info:name', '李四'
+
+
+put 'shop:user_info', '10002', 'info:phone', '13800000002'
+
+
+put 'shop:user_info', '10002', 'address:city', '上海'
+
+
+6. 查询数据
+查询指定用户：
+get 'shop:user_info', '10001'
+
+
+查询指定列：
+get 'shop:user_info', '10001', 'info:name'
+
+
+扫描整张表：
+scan 'shop:user_info'
+
+
+查询结果大致如下：
+ROW      COLUMN+CELL
+
+10001    column=address:city, value=北京
+10001    column=info:name, value=张三
+10001    column=info:phone, value=13800000001
+
+10002    column=address:city, value=上海
+10002    column=info:name, value=李四
+10002    column=info:phone, value=13800000002
+
+
+7. 修改数据
+例如修改用户手机号：
+put 'shop:user_info', '10001', 'info:phone', '13900000001'
+
+
+再次查询：
+get 'shop:user_info', '10001'
+
+
+会发现手机号已经更新。
+
+这里需要理解一个重要区别：
+
+HBase 的 put 并不只是简单地覆盖原来的数据。
+
+HBase 支持多版本数据，同一个 Cell 可以保存多个时间戳版本，实际返回多少个版本取决于表的版本配置和查询条件。
+8. 删除数据
+删除指定列：
+delete 'shop:user_info', '10001', 'info:phone'
+
+
+删除整行：
+deleteall 'shop:user_info', '10001'
+
+
+删除表之前，需要先禁用：
+disable 'shop:user_info'
+
+
+然后删除：
+drop 'shop:user_info'
+
+
+
+九、理解 HBase 数据到底存在哪里
+这是本节课最值得研究的地方。
+
+刚才我们使用：
+put 'shop:user_info', '10001', 'info:name', '张三'
+
+
+插入数据。
+
+那么数据到底存储在哪里？
+
+答案是：HDFS。
+1. 查看 HDFS 中的 HBase 目录
+退出 HBase Shell：
+exit
+
+
+执行：
+hdfs dfs -ls /hbase
+
+
+你会看到类似：
+/hbase/.hbase-snapshot
+/hbase/MasterProcWALs
+/hbase/WALs
+/hbase/data
+/hbase/archive
+
+
+实际目录会随着 HBase 运行状态有所不同。
+
+其中：
+目录	作用
+data	HBase 表数据
+WALs	写前日志
+archive	归档文件
+MasterProcWALs	Master Procedure 日志
+
+2. 理解 HBase 写入数据的过程
+
+
+
+
+
+
+
+
+stackoverflow.com
+
+
+当客户端执行：
+put 'shop:user_info', '10001', 'info:name', '张三'
+
+
+大致经过以下流程：
+1. 客户端定位 Region
+   
+   根据 RowKey 找到对应的 Region，并确定负责它的 RegionServer。
+2. 写入 WAL
+   
+   先记录写前日志，保证发生故障后能够恢复数据。
+3. 写入 MemStore
+   
+   数据进入 RegionServer 内存中的 MemStore。
+4. Flush 刷盘
+   
+   当达到刷新条件时，MemStore 中的数据被写入 HDFS，形成 HFile。
+5. Compaction 合并
+   
+   HBase 后台对多个 HFile 进行合并整理，减少文件数量，提高查询效率。
+所以你可以这样理解：
+- WAL：数据写入的日志保障。
+- MemStore：内存中的数据缓冲区。
+- HFile：最终存储在 HDFS 中的数据文件。
+- Compaction：文件整理和合并。
+这也解释了为什么 HBase 需要 HDFS。
+
+HBase 负责数据组织、索引定位和读写管理，而 HDFS 负责底层分布式文件存储。
+
+十、HBase 集群管理与日常运维
+企业部署完成后，还需要掌握日常管理命令。
+1. 查看 HBase 状态
+hbase shell
+
+
+查看集群状态：
+status
+
+
+查看表：
+list
+
+
+查看表结构：
+describe 'shop:user_info'
+
+
+2. 查看 RegionServer 状态
+在 worker1、worker2 上执行：
+jps
+
+
+查看进程是否存在：
+RegionServer
+
+
+检查端口：
+ss -lntp | grep 16020
+
+
+3. 查看 HBase 日志
+HBase 默认日志目录：
+/opt/hbase/logs/
+
+
+查看最新日志：
+ls -lh /opt/hbase/logs/
+
+
+查看 HMaster 日志：
+tail -f /opt/hbase/logs/hbase-*-master-*.log
+
+
+查看 RegionServer 日志：
+tail -f /opt/hbase/logs/hbase-*-regionserver-*.log
+
+
+4. 停止 HBase
+在 master 执行：
+stop-hbase.sh
+
+
+注意：这里只停止 HBase，不要停止 ZooKeeper 和 Hadoop。
+5. 停止 ZooKeeper
+如果需要关闭整个实验环境，再分别在三台机器执行：
+/opt/zookeeper/bin/zkServer.sh stop
+
+
+推荐关闭顺序：
+1. 停止 HBase。
+2. 停止 ZooKeeper。
+3. 停止 YARN。
+4. 停止 HDFS。
+启动时反过来：
+1. 启动 HDFS。
+2. 启动 YARN（如果本次实验需要）。
+3. 启动 ZooKeeper。
+4. 启动 HBase。
+
+十一、企业级故障排查
+这里列出几个实际部署中容易遇到的问题。
+故障现象	常见原因	排查方法
+HMaster 无法启动	ZooKeeper 不可用	检查 zkServer 状态
+RegionServer 无法启动	无法连接 HDFS	检查 core-site.xml
+HMaster 找不到 RegionServer	ZooKeeper 配置错误	检查 quorum
+HBase 无法写入数据	HDFS 权限不足	检查 /hbase 权限
+ClassNotFoundException	Hadoop 依赖不匹配	检查 HBase lib
+RegionServer 反复退出	内存不足或配置异常	查看日志
+HBase Shell 无法连接	HMaster 未正常启动	检查 16000 端口及日志
+
+另外还有几个企业级注意事项：
+
+第一，HBase 不等于 HDFS。
+
+HBase 即使停止，HDFS 中的数据文件通常仍然存在。
+
+第二，不要随意删除 HDFS 的 /hbase 目录。
+
+删除它可能导致整个 HBase 数据库无法恢复。
+
+第三，ZooKeeper 不是业务数据备份。
+
+企业环境还需要规划 HDFS 数据备份、HBase 快照和灾难恢复。
+
+第四，HMaster 单节点不是高可用架构。
+
+我们本课部署的是一个 HMaster、两个 RegionServer。后续生产环境可以进一步部署备用 HMaster。
+
+十二、本课实战验收
+这部分你需要亲自完成，不只是看懂命令。
+实战任务清单
+0/12 已完成
+
+
+
+[ ] 三台 Rocky Linux 安装并启动 ZooKeeper
+[ ] 确认 ZooKeeper 有一个 Leader、两个 Follower
+[ ] 安装 HBase 2.6.7 Hadoop 3 构建版本
+[ ] 完成三台机器的 HBase 配置同步
+[ ] 配置 HDFS 为 HBase 底层存储
+[ ] 成功启动 HMaster 和两个 RegionServer
+[ ] 打开 HBase Web UI：16010
+[ ] 创建 shop:user_info 表
+[ ] 插入至少两条用户数据
+[ ] 使用 get、scan 查询数据
+[ ] 修改一条数据并验证
+[ ] 在 HDFS 中找到 /hbase 数据目录
+重置验收清单
+本课知识验收题
+1. HMaster 和 RegionServer 分别负责什么？
+2. 为什么 HBase 需要 ZooKeeper？
+3. HBase 和 HDFS 是什么关系？
+4. HBase 的 Region 是什么？
+5. HBase 的 RowKey 有什么作用？
+6. WAL、MemStore、HFile 分别是什么？
+7. HBase 为什么适合海量数据存储？
+8. 为什么不能直接删除 HDFS 中的 /hbase 目录？
+9. ZooKeeper 三节点集群允许几个节点故障？
+10. 如果 worker1 的 RegionServer 宕机，HBase 会如何处理？
+
+十三、本课知识总结
+本课学习成果
+4
+核心组件
+
+HMaster、RegionServer、ZooKeeper、HDFS
+
+3
+ZooKeeper 节点
+
+一个 Leader、两个 Follower
+
+2
+RegionServer
+
+worker1、worker2
+
+1
+HMaster
+
+master
+
+
+
+学完本课，你应该能够独立完成：
+- ZooKeeper 三节点集群部署。
+- HBase 分布式集群部署。
+- HBase 与 Hadoop HDFS 集成。
+- HBase 数据表创建、插入、查询、修改和删除。
+- HBase 集群状态检查和故障排查。
+
+十四、第12课课程目标
+下一课
+ 第12课：Kafka 分布式消息队列部署与实时数据采集
+
+下一课我们开始学习 Kafka。
+
+主要内容：
+1. Kafka 架构：Broker、Topic、Partition、Producer、Consumer。
+2. Kafka 集群部署。
+3. Kafka 多节点数据复制机制。
+4. Kafka 消息生产和消费。
+5. Kafka 消费者组与 Offset。
+6. Kafka 与 Hadoop、Spark、HBase 的集成。
+7. 模拟企业日志采集与实时数据传输。
+最终要实现这样的数据流：
+业务系统
+
+Java 应用、用户访问日志
+
+Kafka
+
+消息采集、缓存、分发
+
+Spark Structured Streaming
+
+实时数据处理与分析
+
+HBase
+
+实时查询存储
+
+HDFS
+
+海量数据归档
+
+
+
+这样，我们就开始从传统 Hadoop 离线大数据平台，逐步过渡到企业级实时大数据处理平台。
+
+本课最重要的理解：HBase 是构建在 HDFS 之上的分布式 NoSQL 数据库，而 ZooKeeper 负责协调 HBase 集群。

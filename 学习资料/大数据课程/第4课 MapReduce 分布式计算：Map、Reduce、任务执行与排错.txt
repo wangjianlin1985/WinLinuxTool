@@ -1,0 +1,959 @@
+第4课：MapReduce 分布式计算
+Hadoop 核心课程
+ 实战教学
+
+
+本课主要学习 Hadoop 的核心计算框架 MapReduce，理解如何把一个大型计算任务拆分到多台 Linux 服务器上执行，再将计算结果汇总。
+
+前面三课，我们已经完成了：
+课程	学习内容	核心组件
+第1课	大数据平台架构与环境准备	Hadoop 生态
+第2课	Hadoop 分布式集群部署	HDFS、NameNode、DataNode
+第3课	Hadoop YARN 集群管理	ResourceManager、NodeManager
+第4课	MapReduce 分布式计算	Map、Reduce、Shuffle
+
+本课继续使用你的三台 Linux 服务器：
+主机名	IP 地址	角色
+master	192.168.79.10	NameNode、ResourceManager
+worker1	192.168.79.11	DataNode、NodeManager
+worker2	192.168.79.12	DataNode、NodeManager
+
+本课不需要额外安装一套 Hadoop，只要前面部署的 HDFS 和 YARN 正常即可。
+
+一、MapReduce 是什么？
+1.1 什么是 MapReduce？
+MapReduce 是 Hadoop 提供的一种分布式计算编程模型。
+
+它的主要作用是：
+
+将一个大型数据计算任务拆分成多个小任务，分配到不同的计算节点执行，最后汇总计算结果。
+
+举个例子。
+
+假设你有一个 100GB 的日志文件，里面记录了网站访问情况：
+192.168.1.10 /index.html
+192.168.1.11 /login.html
+192.168.1.10 /index.html
+192.168.1.12 /product.html
+192.168.1.11 /login.html
+192.168.1.10 /index.html
+
+
+现在需要统计每个 IP 地址访问了多少次。
+
+如果使用普通 Linux 命令：
+cat access.log | awk '{count[$1]++} END {for (ip in count) print ip,count[ip]}'
+
+
+小文件没问题。
+
+但是，如果日志文件有 100GB、1TB，甚至更大，单台服务器计算就可能非常慢。
+
+这时候就可以使用 MapReduce。
+1.2 MapReduce 的核心思想
+MapReduce 分成两个主要阶段：
+- Map：负责拆分数据、处理数据、生成中间结果。
+- Reduce：负责汇总相同数据的计算结果。
+例如：
+
+原始数据：
+apple
+banana
+apple
+orange
+banana
+apple
+
+
+经过 Map 阶段：
+(apple, 1)
+(banana, 1)
+(apple, 1)
+(orange, 1)
+(banana, 1)
+(apple, 1)
+
+
+经过 Shuffle 阶段：
+apple  -> 1, 1, 1
+banana -> 1, 1
+orange -> 1
+
+
+经过 Reduce 阶段：
+apple  3
+banana 2
+orange 1
+
+
+这就是经典的 WordCount（单词计数）程序。
+
+
+
+
+
+
+
+
+mdpi.com
+
+
+
+二、MapReduce 整体执行架构
+MapReduce 并不是独立于 YARN 的另一个集群管理系统。
+
+它们之间的关系是：
+- HDFS：存储数据。
+- YARN：管理计算资源、调度任务。
+- MapReduce：负责具体的数据计算。
+三者配合完成一次分布式计算。
+2.1 三大组件之间的关系
+HDFS 分布式存储
+
+NameNode + DataNode
+
+保存待计算的数据文件
+
+
+YARN 资源管理
+
+ResourceManager + NodeManager
+
+分配 CPU、内存，启动计算容器
+
+
+MapReduce 计算引擎
+Map
+
+数据映射
+
+Reduce
+
+结果汇总
+
+
+
+
+计算结果写入 HDFS
+
+
+2.2 MapReduce 的运行过程
+一次完整的 MapReduce 任务，主要经过以下步骤：
+步骤	名称	作用
+1	Input	读取输入数据
+2	InputSplit	将数据划分为多个逻辑分片
+3	Map	生成键值对
+4	Combiner	可选，本地预聚合
+5	Partition	将相同 Key 分配给同一个 Reduce
+6	Shuffle	将 Map 中间数据传输到 Reduce
+7	Sort	对 Key 排序、分组
+8	Reduce	汇总计算
+9	Output	将结果写入 HDFS
+
+这里有几个重要概念：
+
+InputSplit： 逻辑数据分片，不等于实际切割原始文件。
+
+Shuffle： MapReduce 中非常重要的过程，负责中间数据的分区、传输、排序和分组。
+
+Combiner： 可以减少网络传输量，但不是所有计算都能安全使用。
+
+三、Map 阶段详解
+Map 是 MapReduce 的第一个主要计算阶段。
+
+它负责读取输入数据，并将原始数据转换为键值对（Key-Value）。
+
+例如，我们有一个文件：
+hello hadoop
+hello spark
+hello linux
+
+
+Map 阶段可以把每个单词转换为：
+(hello, 1)
+(hadoop, 1)
+(hello, 1)
+(spark, 1)
+(hello, 1)
+(linux, 1)
+
+
+Map 的输入和输出可以理解为：
+Map 输入
+hello hadoop
+hello spark
+hello linux
+
+
+Map 映射
+
+Map 输出
+(hello, 1)
+(hadoop, 1)
+(hello, 1)
+(spark, 1)
+(hello, 1)
+(linux, 1)
+
+
+
+如果文件存储在 HDFS 中，Hadoop 会根据输入分片创建相应的 Map 任务。
+
+这些 Map 任务可以在不同的 Worker 节点上并行执行。
+
+例如：
+节点	Map 任务	处理的数据
+worker1	MapTask 1	文件分片 1
+worker1	MapTask 2	文件分片 2
+worker2	MapTask 3	文件分片 3
+worker2	MapTask 4	文件分片 4
+
+注意：实际任务数量取决于 InputSplit 数量、调度资源和任务配置，并不保证每台机器分配相同数量的任务。
+四、Shuffle 阶段详解
+Shuffle 是 MapReduce 中非常重要、也比较复杂的阶段。
+
+它主要负责把 Map 阶段产生的中间数据按照 Key 进行分区、传输、排序和分组。
+
+例如 Map 阶段产生：
+(hello, 1)
+(hadoop, 1)
+(hello, 1)
+(spark, 1)
+(hello, 1)
+(linux, 1)
+
+
+经过 Shuffle 后：
+hadoop -> 1
+hello  -> 1, 1, 1
+linux  -> 1
+spark  -> 1
+
+
+为什么需要 Shuffle？
+
+因为同一个 Key 必须交给同一个 Reduce 任务处理。
+
+例如：
+- 所有 hello 必须交给同一个 Reducer。
+- 所有 hadoop 必须交给同一个 Reducer。
+- 所有 spark 必须交给同一个 Reducer。
+
+
+
+
+
+
+
+
+matt33.com
+
+
+企业运维重点：
+
+Shuffle 是 MapReduce 性能的重要影响因素。
+
+常见性能问题包括：
+1. Map 输出数据量过大。
+2. 网络传输速度慢。
+3. Reduce 端内存不足。
+4. 磁盘读写性能不足。
+5. 数据倾斜，某些 Key 的数据量特别大。
+五、Reduce 阶段详解
+Reduce 是 MapReduce 的第二个主要计算阶段。
+
+它负责接收 Shuffle 传输过来的数据，并按照 Key 进行汇总计算。
+
+例如：
+hello  -> 1, 1, 1
+hadoop -> 1
+linux  -> 1
+spark  -> 1
+
+
+Reduce 执行：
+hello  -> 3
+hadoop -> 1
+linux  -> 1
+spark  -> 1
+
+
+最终将结果写入 HDFS。
+
+需要注意：
+- Map 数量由输入分片等因素决定。
+- Reduce 数量可以通过作业参数设置。
+- Reduce 数量设置为 0 时，可以执行 Map-only 作业，不经过 Reduce 阶段。
+六、MapReduce 实战：运行 WordCount 程序
+现在开始真正操作。
+
+本次实战不需要自己编写 Java 程序，Hadoop 自带了 MapReduce 示例程序，我们直接使用官方提供的 WordCount 示例完成分布式计算。
+本课核心实战
+6.1 检查 Hadoop 集群状态
+首先登录 master：
+ssh root@192.168.79.10
+
+
+检查 HDFS：
+hdfs dfsadmin -report
+
+
+检查 YARN：
+yarn node -list
+
+
+检查三个节点的进程：
+
+在 master 上：
+jps
+
+
+正常情况下需要关注：
+NameNode
+ResourceManager
+
+
+在 worker1、worker2 上：
+jps
+
+
+需要关注：
+DataNode
+NodeManager
+
+
+注意：这里的进程名称可能还有 SecondaryNameNode、JournalNode 等，取决于你前面课程的部署方案。
+6.2 检查 MapReduce 示例程序
+在 master 执行：
+echo $HADOOP_HOME
+
+
+查看 MapReduce 示例 JAR：
+ls $HADOOP_HOME/share/hadoop/mapreduce/hadoop-mapreduce-examples-*.jar
+
+
+正常会看到类似：
+hadoop-mapreduce-examples-3.x.x.jar
+
+
+这个 JAR 包中包含 Hadoop 官方提供的示例程序，例如：
+程序	功能
+wordcount	单词统计
+pi	计算圆周率
+grep	正则表达式搜索
+teragen	生成测试数据
+terasort	大规模数据排序
+teravalidate	验证排序结果
+
+查看程序帮助：
+hadoop jar $HADOOP_HOME/share/hadoop/mapreduce/hadoop-mapreduce-examples-*.jar
+
+
+你会看到各种可运行的 MapReduce 示例。
+6.3 准备测试数据
+在 master 创建测试目录：
+mkdir -p /opt/mapreduce/input
+
+
+创建第一个文件：
+cat > /opt/mapreduce/input/file1.txt <<'EOF'
+hello hadoop
+hello spark
+hello linux
+hadoop spark
+EOF
+
+
+创建第二个文件：
+cat > /opt/mapreduce/input/file2.txt <<'EOF'
+hello world
+hadoop world
+spark world
+linux world
+EOF
+
+
+查看测试文件：
+ls -l /opt/mapreduce/input/
+
+
+查看文件内容：
+cat /opt/mapreduce/input/file1.txt
+cat /opt/mapreduce/input/file2.txt
+
+
+现在有两份测试数据。
+6.4 将测试数据上传到 HDFS
+创建 HDFS 输入目录：
+hdfs dfs -mkdir -p /input/wordcount
+
+
+上传本地文件：
+hdfs dfs -put /opt/mapreduce/input/* /input/wordcount/
+
+
+查看 HDFS 文件：
+hdfs dfs -ls /input/wordcount
+
+
+查看文件内容：
+hdfs dfs -cat /input/wordcount/file1.txt
+hdfs dfs -cat /input/wordcount/file2.txt
+
+
+
+
+
+
+
+
+
+
+codersarts.com
+
+
+这里要理解一个重要区别：
+本地文件系统：
+
+/opt/mapreduce/input/file1.txt
+
+HDFS 分布式文件系统：
+
+/input/wordcount/file1.txt
+
+
+MapReduce 计算时，输入数据来自 HDFS，而不是直接读取 master 上的本地文件。
+6.5 执行 WordCount 分布式计算
+首先创建输出目录（实际上只需要确保它不存在即可）：
+hdfs dfs -rm -r -f /output/wordcount
+
+
+执行 MapReduce：
+hadoop jar \
+$HADOOP_HOME/share/hadoop/mapreduce/hadoop-mapreduce-examples-*.jar \
+wordcount \
+/input/wordcount \
+/output/wordcount
+
+
+这里的命令非常重要，逐个解释：
+参数	说明
+hadoop jar	提交 Hadoop JAR 程序
+examples JAR	Hadoop 示例程序包
+wordcount	执行单词统计程序
+/input/wordcount	HDFS 输入目录
+/output/wordcount	HDFS 输出目录
+
+执行后，Hadoop 会自动完成：
+1. 读取 HDFS 输入文件。
+2. 创建 InputSplit。
+3. 提交 MapReduce 作业给 YARN。
+4. 启动 MapTask。
+5. 执行 Shuffle。
+6. 启动 ReduceTask。
+7. 将结果写入 HDFS。
+正常完成后，会出现类似：
+map 100% reduce 100%
+
+
+以及：
+Job job_xxxxxxxxxxxxx completed successfully
+
+
+
+
+
+
+
+
+
+
+cloud.tencent.com
+
+
+6.6 查看计算结果
+查看输出目录：
+hdfs dfs -ls /output/wordcount
+
+
+通常会看到：
+_SUCCESS
+part-r-00000
+
+
+其中：
+- _SUCCESS：表示作业成功完成。
+- part-r-00000：Reduce 输出结果文件。
+查看统计结果：
+hdfs dfs -cat /output/wordcount/part-r-00000
+
+
+预期结果：
+hadoop  3
+hello   4
+linux   2
+spark   3
+world   4
+
+
+实战完成
+恭喜，你已经在三台 Linux 服务器组成的 Hadoop 集群上完成了第一次 MapReduce 计算。
+
+这里有个值得注意的地方：
+
+如果 Reduce 数量设置为 1，就会生成一个 part-r-00000 文件。如果设置为多个 Reduce，就可能生成：
+part-r-00000
+part-r-00001
+part-r-00002
+
+
+每个文件保存相应 Reducer 的计算结果。
+
+七、观察 MapReduce 在 YARN 中的运行情况
+上一课学习了 YARN，本课要把 YARN 和 MapReduce 联系起来。
+7.1 查看 YARN Web 管理界面
+在 Windows 浏览器打开：
+YARN ResourceManager
+
+http://192.168.79.10:8088
+查看 Application、任务状态、资源使用情况
+打开 YARN 管理界面 
+进入界面后重点查看：
+页面	作用
+Applications	查看提交的计算任务
+Nodes	查看 Worker 节点
+Scheduler	查看资源调度情况
+Cluster Metrics	查看集群资源使用情况
+
+在 Applications 中，你可以看到刚才提交的 WordCount 任务。
+
+重点关注：
+- Application ID
+- Application Type
+- State
+- FinalStatus
+- Progress
+- Tracking UI
+7.2 使用命令查看任务
+查看正在运行的任务：
+yarn application -list
+
+
+查看所有任务：
+yarn application -list -appStates ALL
+
+
+查看具体任务：
+yarn application -status application_编号
+
+
+例如：
+yarn application -status application_1234567890000_0001
+
+
+注意：上面的 Application ID 只是格式示例，实际执行时使用你自己的任务 ID。
+7.3 查看任务日志
+获取任务日志：
+yarn logs -applicationId application_编号
+
+
+只查看任务最后的部分日志，可以使用：
+yarn logs -applicationId application_编号 | tail -n 100
+
+
+如果任务执行失败，日志是非常重要的排错依据。
+
+八、MapReduce 任务执行流程与运行机制
+前面的操作是从使用角度运行程序，现在从运维角度理解整个任务是如何运行的。
+
+
+
+
+
+
+
+
+subscription.packtpub.com
+
+
+一次 MapReduce 作业的主要执行流程：
+1. 用户在 master 上执行 hadoop jar。
+2. 客户端检查输入路径、输出路径和作业配置。
+3. 客户端向 ResourceManager 提交 Application。
+4. ResourceManager 分配资源，启动 ApplicationMaster。
+5. ApplicationMaster 向 ResourceManager 申请 Map、Reduce 所需资源。
+6. NodeManager 在 Worker 节点启动 MapTask 和 ReduceTask 容器。
+7. MapTask 读取 HDFS 数据并执行 Map。
+8. Shuffle 将中间数据传递到 Reduce。
+9. Reduce 完成汇总。
+10. 最终结果写入 HDFS，Application 结束。
+这里有一个容易混淆的概念：
+
+ApplicationMaster 不等于 ResourceManager，也不等于 NodeManager。
+组件	作用
+ResourceManager	整个集群的资源管理与调度
+NodeManager	管理所在节点的资源和 Container
+ApplicationMaster	管理某一个具体应用的执行
+MapTask	执行 Map 计算
+ReduceTask	执行 Reduce 计算
+
+
+九、MapReduce 常见故障排查
+企业大数据平台运维中，MapReduce 经常会遇到任务失败、资源不足、数据读取异常等问题。
+
+下面整理一些常见故障。
+9.1 故障一：MapReduce 无法提交到 YARN
+常见报错：
+Application application_xxx failed
+
+
+或者：
+Application submission failed
+
+
+排查：
+yarn node -list
+
+
+检查 YARN 节点是否正常。
+
+检查配置：
+grep -nE 'mapreduce.framework.name|mapreduce.application.classpath' \
+$HADOOP_HOME/etc/hadoop/mapred-site.xml
+
+
+至少要确保 MapReduce 使用 YARN：
+<property>
+    <name>mapreduce.framework.name</name>
+    <value>yarn</value>
+</property>
+
+
+9.2 故障二：NodeManager 没有启动 Shuffle 服务
+常见问题：
+
+Map 阶段成功，但 Reduce 阶段无法正常获取 Map 输出数据。
+
+检查：
+grep -nA4 'yarn.nodemanager.aux-services' \
+$HADOOP_HOME/etc/hadoop/yarn-site.xml
+
+
+需要配置：
+<property>
+    <name>yarn.nodemanager.aux-services</name>
+    <value>mapreduce_shuffle</value>
+</property>
+
+
+这里的 mapreduce_shuffle 是 MapReduce 提供的 NodeManager 辅助服务。
+
+配置修改后，需要在所有 Worker 节点重新启动 NodeManager。
+# 在 worker1、worker2 分别执行
+stop-yarn.sh
+start-yarn.sh
+
+
+注意：如果你的集群使用其他启动脚本或 systemd 管理 YARN，就使用原来的管理方式，不要混用。
+9.3 故障三：HDFS 输入目录不存在
+报错：
+Input path does not exist
+
+
+排查：
+hdfs dfs -ls /input/wordcount
+
+
+如果目录不存在，重新创建并上传：
+hdfs dfs -mkdir -p /input/wordcount
+hdfs dfs -put /opt/mapreduce/input/* /input/wordcount/
+
+
+9.4 故障四：输出目录已经存在
+报错：
+FileAlreadyExistsException
+
+
+原因：
+
+MapReduce 默认不会覆盖已经存在的输出目录。
+
+解决：
+hdfs dfs -rm -r /output/wordcount
+
+
+然后重新提交任务。
+9.5 故障五：Container 内存不足
+常见错误：
+Container killed by YARN for exceeding memory limits
+
+
+说明计算任务申请或使用的内存超过了允许范围。
+
+检查：
+yarn node -list -all
+
+
+检查 YARN 内存配置：
+grep -nE 'yarn.nodemanager.resource.memory|yarn.scheduler.maximum-allocation' \
+$HADOOP_HOME/etc/hadoop/yarn-site.xml
+
+
+重点了解：
+yarn.nodemanager.resource.memory-mb
+yarn.scheduler.maximum-allocation-mb
+yarn.scheduler.minimum-allocation-mb
+
+
+这些参数分别涉及 NodeManager 可用内存、单个 Container 最大分配内存、最小分配内存。
+
+不要直接照搬大规模生产集群的内存配置，要结合你的 VMware 虚拟机实际内存设置。
+9.6 故障六：任务一直处于 ACCEPTED 状态
+例如：
+Application-Id      State
+application_xxx     ACCEPTED
+
+
+说明任务已经提交，但暂时没有获得启动所需的资源。
+
+排查：
+yarn node -list
+
+
+yarn application -list
+
+
+重点检查：
+- Worker 节点是否全部正常。
+- NodeManager 是否启动。
+- 集群剩余内存是否足够。
+- YARN 调度器是否存在资源限制。
+- 是否有其他任务占用了资源。
+9.7 常用日志位置
+如果前面的问题无法解决，就要检查日志。
+ls $HADOOP_HOME/logs/
+
+
+常见日志：
+日志	作用
+namenode	HDFS NameNode
+datanode	HDFS DataNode
+resourcemanager	YARN 资源管理
+nodemanager	YARN 节点管理
+historyserver	MapReduce 历史任务
+
+建议养成习惯：先看任务状态，再看 Application 日志，最后检查对应服务日志。
+十、MapReduce JobHistory 历史任务管理
+前面我们通过 YARN 的 8088 页面查看任务，但是任务运行结束后，很多时候还需要查询历史执行记录。
+
+Hadoop 提供了一个组件：MapReduce JobHistory Server。
+
+它可以记录历史作业的执行情况，方便企业运维人员排查问题。
+10.1 配置 JobHistory Server
+在 master 修改：
+vi $HADOOP_HOME/etc/hadoop/mapred-site.xml
+
+
+添加以下配置：
+<property>
+    <name>mapreduce.jobhistory.address</name>
+    <value>master:10020</value>
+</property>
+
+<property>
+    <name>mapreduce.jobhistory.webapp.address</name>
+    <value>master:19888</value>
+</property>
+
+<property>
+    <name>mapreduce.jobhistory.intermediate-done-dir</name>
+    <value>/mr-history/tmp</value>
+</property>
+
+<property>
+    <name>mapreduce.jobhistory.done-dir</name>
+    <value>/mr-history/done</value>
+</property>
+
+
+将修改后的配置同步到 worker1、worker2：
+scp $HADOOP_HOME/etc/hadoop/mapred-site.xml \
+root@worker1:$HADOOP_HOME/etc/hadoop/
+
+scp $HADOOP_HOME/etc/hadoop/mapred-site.xml \
+root@worker2:$HADOOP_HOME/etc/hadoop/
+
+
+这里要求三台机器的 Hadoop 安装路径一致。
+10.2 创建历史任务目录
+在 master 执行：
+hdfs dfs -mkdir -p /mr-history/tmp
+hdfs dfs -mkdir -p /mr-history/done
+
+
+10.3 启动 JobHistory Server
+在 master 执行：
+mapred --daemon start historyserver
+
+
+检查进程：
+jps
+
+
+应该看到：
+JobHistoryServer
+
+
+查看 Web 管理界面：
+MapReduce JobHistory
+
+http://192.168.79.10:19888
+查看历史作业、执行时间、Map 和 Reduce 任务详情
+打开历史任务管理界面 
+至此，你的 Hadoop 平台就具备了历史计算任务查询能力。
+
+十一、MapReduce 常用运维命令总结
+这些命令建议加入你的 WinLinuxTool 命令库。
+命令	简要说明
+hadoop jar xxx.jar	提交 MapReduce 程序
+yarn node -list	查看 YARN 节点
+yarn application -list	查看应用任务
+yarn application -status <ID>	查看指定任务状态
+yarn application -kill <ID>	终止指定任务
+yarn logs -applicationId <ID>	查看任务日志
+hdfs dfs -ls /path	查看 HDFS 目录
+hdfs dfs -cat /path	查看 HDFS 文件
+hdfs dfs -rm -r /path	删除 HDFS 目录
+mapred --daemon start historyserver	启动历史任务服务
+mapred --daemon stop historyserver	停止历史任务服务
+
+
+十二、本课综合实战：计算圆周率
+除了 WordCount，Hadoop 还提供了一个计算圆周率的示例程序 Pi。
+
+这个程序可以用来进一步体验 MapReduce 的分布式计算过程。
+
+执行：
+hadoop jar \
+$HADOOP_HOME/share/hadoop/mapreduce/hadoop-mapreduce-examples-*.jar \
+pi 10 1000
+
+
+参数说明：
+参数	含义
+pi	执行圆周率计算程序
+10	Map 任务数量
+1000	每个 Map 任务的采样次数
+
+程序会利用随机采样和统计计算估算圆周率。
+
+最终输出结果接近：
+Estimated value of Pi is 3.14...
+
+
+注意：这是一个计算演示程序，估算精度取决于采样次数，增加采样次数通常能提高估算精度，但不保证每次结果都单调接近真实值。
+
+十三、本课知识验收
+现在检验一下你是否真正掌握了 MapReduce。
+MapReduce 知识测试
+0/5 已答
+
+1. MapReduce 的两个核心计算阶段是什么？
+
+Map 和 Reduce
+
+NameNode 和 DataNode
+
+ResourceManager 和 NodeManager
+
+
+
+2. Shuffle 阶段最主要的作用是什么？
+
+管理 HDFS 文件
+
+将 Map 中间数据分区、传输、排序和分组
+
+启动 NameNode
+
+
+
+3. MapReduce 在 Hadoop 中通常由谁管理计算资源？
+
+HDFS
+
+YARN
+
+ZooKeeper
+
+
+
+4. MapReduce 输出目录已经存在时，通常会发生什么？
+
+自动覆盖
+
+自动合并
+
+任务报错
+
+
+
+5. 哪个组件负责管理单个 MapReduce 应用的执行？
+
+ApplicationMaster
+
+NameNode
+
+DataNode
+
+
+提交答案
+十四、本课上机作业
+建议你亲自在三台 Linux 服务器上完成下面的操作：
+- [ ] 检查 HDFS、YARN 是否正常。
+- [ ] 查看 Hadoop 自带的 MapReduce 示例 JAR。
+- [ ] 创建两份测试文本文件。
+- [ ] 将文件上传到 HDFS。
+- [ ] 执行 WordCount 单词统计。
+- [ ] 查看 HDFS 计算结果。
+- [ ] 在 YARN 8088 页面查看 Application。
+- [ ] 查看 MapReduce 任务日志。
+- [ ] 启动 JobHistory Server。
+- [ ] 执行 Pi 圆周率计算程序。
+本课最终验收标准：
+
+能够独立提交一个 MapReduce 任务，观察任务在 YARN 中的运行过程，查看 HDFS 计算结果，并能够根据日志定位常见任务失败问题。
+
+十五、下一课学习目标
+下一课 · 第5课
+Hive 数据仓库与 SQL 查询
+
+
+
+
+
+
+
+
+pinterest.com
+
+
+下一课我们将学习 Hadoop 生态中非常重要的数据仓库组件：Apache Hive。
+
+主要学习内容：
+1. Hive 是什么，为什么企业需要 Hive。
+2. Hive 与 Hadoop、MapReduce 的关系。
+3. Hive 架构：Metastore、HiveServer2、Beeline。
+4. Hive 安装与配置。
+5. MySQL 作为 Hive 元数据数据库。
+6. Hive 与 HDFS 集成。
+7. Hive SQL：建库、建表、导入数据、查询。
+8. Hive 如何通过 MapReduce 或其他执行引擎处理数据。
+9. Hive 常见故障排查与运维。
+实战目标： 在 master、worker1、worker2 组成的 Hadoop 集群上部署 Hive，使用 SQL 查询 HDFS 中的数据。
+
+课程衔接：
+
+HDFS 负责存储数据 → YARN 负责管理资源 → MapReduce 负责分布式计算 → Hive 负责提供数据仓库和 SQL 查询能力。
+
+这四个组件构成了传统 Hadoop 大数据平台的核心基础。下一课开始进入数据仓库与数据分析领域。

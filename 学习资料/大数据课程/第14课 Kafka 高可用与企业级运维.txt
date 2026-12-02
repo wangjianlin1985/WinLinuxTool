@@ -1,0 +1,876 @@
+第14课：Kafka 高可用与企业级运维
+Kafka 进阶实战
+ 第14 / 30课
+
+
+本节课我们重点学习 Kafka 在企业生产环境中如何保证数据不丢失、服务不中断、消费者能够恢复、集群能够自动选举和故障恢复。
+
+上一课我们学习了 Kafka 的基本部署和使用，认识了：
+- Broker：Kafka 服务节点
+- Topic：消息主题
+- Partition：分区
+- Producer：生产者
+- Consumer：消费者
+今天我们在这个基础上继续深入。
+一、本节课学习目标
+学完本节课，你应该能够理解并掌握：
+核心知识	学习目标
+KRaft	理解 Kafka 如何使用自身的控制器机制管理集群
+Replication	理解分区副本复制机制
+ISR	理解同步副本集合及其作用
+Consumer Group	理解消费者组、分区分配和负载均衡
+故障恢复	掌握 Broker 故障后的选举与恢复
+企业级运维	掌握 Kafka 集群监控、数据可靠性配置
+
+
+二、KRaft：Kafka 集群管理机制
+1. 先理解一个问题
+早期 Kafka 使用 ZooKeeper 管理集群。
+
+例如：
+
+
+
+
+
+
+
+
+confluent.io
+
+
+早期架构：
+              ZooKeeper
+                  |
+          +-------+-------+
+          |       |       |
+        Broker1 Broker2 Broker3
+          |       |       |
+         Topic   Topic   Topic
+
+
+ZooKeeper 负责：
+- 保存集群元数据。
+- 管理 Broker 注册信息。
+- 协助 Controller 选举。
+- 协调集群状态。
+但是这样需要额外部署 ZooKeeper 集群。
+
+Kafka 后来推出了 KRaft 模式。
+2. 什么是 KRaft？
+KRaft 是 Kafka 自己实现的元数据管理和共识机制。
+
+它的全称是：
+
+Kafka Raft Metadata Mode
+
+简单理解：
+
+以前：
+Kafka + ZooKeeper
+
+
+现在：
+Kafka + KRaft
+
+
+KRaft 将原本依赖 ZooKeeper 的集群元数据管理功能集成到了 Kafka 内部。
+
+
+
+
+
+
+
+
+axonops.com
+
+
+KRaft 模式下，Kafka 节点可以承担两种角色：
+角色	作用
+broker	负责接收、存储和发送消息
+controller	负责集群元数据管理、控制器选举等
+
+一个节点可以同时承担 broker 和 controller，也可以只承担其中一种角色。
+3. Controller 是什么？
+Controller 可以理解为 Kafka 集群的管理者。
+
+它负责：
+1. 管理 Broker 上下线。
+2. 管理 Topic 和 Partition 的元数据。
+3. 处理分区 Leader 变化。
+4. 协调副本状态。
+5. 处理集群元数据更新。
+例如：
+Kafka 集群
+
+Broker1：Controller + Broker
+Broker2：Controller + Broker
+Broker3：Controller + Broker
+
+
+这三个节点都参与 Controller Quorum，但正常情况下只有一个 Active Controller，其他节点作为备用。
+
+如果当前 Controller 挂掉：
+原来：
+
+Broker1：Active Controller
+Broker2：Standby Controller
+Broker3：Standby Controller
+
+Broker1 故障：
+
+Broker2：Active Controller
+Broker3：Standby Controller
+
+
+通过 Raft 共识机制，剩余 Controller 节点可以选举新的 Active Controller。
+
+注意：Controller 负责集群管理，不等于它负责所有消息的读写。
+4. 为什么企业环境通常部署 3 个 Controller？
+因为 KRaft 使用多数派机制。
+Controller 数量	最多允许故障数
+1	0
+3	1
+5	2
+
+3 个 Controller：
+- 1 个节点故障：剩余 2 个，仍然可以形成多数派。
+- 2 个节点故障：剩余 1 个，无法形成多数派。
+因此，企业环境通常使用 3 个 Controller。
+
+这里需要注意：3 个 Controller 最好分布在不同物理服务器或故障域中，而不是全部放在一台机器上。
+
+三、Replication：Kafka 数据副本机制
+这是 Kafka 高可用最重要的知识之一。
+1. 为什么需要副本？
+假设我们有一个 Topic：
+orders
+
+
+里面保存订单消息。
+
+现在订单数据保存在 Broker1 上：
+Broker1
+  |
+  +-- orders-0
+       |
+       +-- 订单1
+       +-- 订单2
+       +-- 订单3
+
+
+如果 Broker1 突然宕机怎么办？
+
+如果没有副本：
+存在数据不可用风险
+消费者就无法继续读取这个分区的数据。
+
+所以 Kafka 使用副本机制。
+2. 什么是副本？
+假设我们有三个 Broker：
+Broker1
+Broker2
+Broker3
+
+
+创建 Topic：
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --create \
+  --topic orders \
+  --partitions 3 \
+  --replication-factor 3
+
+
+这里有两个重要参数：
+参数	含义
+partitions	分区数量
+replication-factor	每个分区的副本数量
+
+假设创建成功：
+
+
+
+
+
+
+
+
+conduktor.io
+
+
+数据分布可能是：
+分区	Broker1	Broker2	Broker3
+orders-0	Leader	Follower	Follower
+orders-1	Follower	Leader	Follower
+orders-2	Follower	Follower	Leader
+
+这里要理解：
+
+一个 Partition 可以有多个副本，但同一时刻只能有一个 Leader。
+3. Leader 和 Follower 有什么区别？
+Leader：
+- 负责处理该分区的消息写入。
+- 负责处理该分区的正常读取请求。
+- 负责协调副本同步。
+Follower：
+- 从 Leader 拉取数据。
+- 保存数据副本。
+- Leader 故障时，有机会被选举为新的 Leader。
+例如：
+orders-0
+
+Broker1                 Broker2                Broker3
+  |                       |                      |
+  |       Leader          |      Follower        | Follower
+  |                       |                      |
+  +---- 消息写入 -------->+                      |
+  |                       |                      |
+  +-----------------------+--------------------->+
+
+
+注意，Kafka 的 Follower 是主动从 Leader 拉取数据，而不是 Leader 主动推送。
+
+四、ISR：同步副本机制
+这一部分非常重要，也是面试中经常出现的知识点。
+1. 什么是 ISR？
+ISR 全称：
+
+In-Sync Replicas（同步副本集合）
+
+假设一个分区有三个副本：
+orders-0
+
+Broker1：Leader
+Broker2：Follower
+Broker3：Follower
+
+
+正常情况下：
+ISR = [Broker1, Broker2, Broker3]
+
+
+表示三个副本都处于同步状态。
+
+但是，如果 Broker3 网络出现问题，长时间没有跟上 Leader：
+ISR = [Broker1, Broker2]
+
+
+Broker3 就可能被移出 ISR。
+2. ISR 有什么作用？
+主要作用是保证数据可靠性。
+
+假设生产者发送一条订单消息：
+订单编号：10001
+金额：500元
+
+
+Kafka 需要根据配置决定：
+
+消息写入 Leader 后，是否必须等待其他副本同步完成，才能向生产者返回成功。
+
+这里就涉及一个参数：
+acks=all
+
+
+它表示生产者要求 Kafka 等待当前 ISR 集合中的副本确认写入，之后才返回成功。
+
+注意：acks=all 不是要求所有原始副本都确认，而是要求当前 ISR 中的副本确认。
+3. min.insync.replicas
+还有一个非常重要的配置：
+min.insync.replicas=2
+
+
+假设：
+replication-factor = 3
+min.insync.replicas = 2
+acks = all
+
+
+那么：
+当前 ISR 数量	结果
+3	正常写入
+2	正常写入
+1	拒绝写入，返回错误
+
+为什么？
+
+因为我们要求至少有两个同步副本，才能接受写入。
+
+这样可以降低 Broker 故障时的数据丢失风险。
+
+企业生产环境中，通常需要将 acks=all 和 min.insync.replicas 配合使用。
+
+五、Consumer Group：消费者组机制
+前面我们学习了生产者和消费者，但是企业环境通常不会只启动一个消费者。
+
+假设电商系统每天产生 1000 万条订单消息，一个消费者可能处理不过来。
+
+这时候就需要消费者组。
+1. 什么是 Consumer Group？
+Consumer Group 就是消费者组。
+
+例如：
+                  Kafka
+                    |
+              Topic: orders
+                    |
+          +---------+---------+
+          |         |         |
+       Partition0 Partition1 Partition2
+          |         |         |
+          v         v         v
+       Consumer1 Consumer2 Consumer3
+          |         |         |
+          +---------+---------+
+                    |
+               Group: order-group
+
+
+三个消费者属于同一个消费者组：
+group.id=order-group
+
+
+Kafka 会把 Topic 的不同 Partition 分配给不同消费者。
+
+这样就能实现并行消费。
+2. 一个消费者组能启动多少个消费者？
+假设：
+Topic：orders
+Partition：3
+Consumer Group：order-group
+
+
+我们启动 3 个消费者：
+消费者	分配的分区
+Consumer1	Partition0
+Consumer2	Partition1
+Consumer3	Partition2
+
+每个消费者处理一个分区。
+
+如果启动 4 个消费者：
+消费者	分配的分区
+Consumer1	Partition0
+Consumer2	Partition1
+Consumer3	Partition2
+Consumer4	无分区
+
+Consumer4 就处于空闲状态。
+
+同一个消费者组中，一个分区在同一时刻只能分配给一个消费者。
+
+所以：
+分区数量 = 3
+消费者数量 = 3
+
+
+通常可以实现三个消费者并行处理。
+
+但是：
+分区数量 = 3
+消费者数量 = 10
+
+
+并不会因此获得十倍的消费能力。
+3. 不同消费者组可以重复消费吗？
+可以，这也是 Kafka 很重要的特性。
+
+假设订单 Topic 有两个消费者组：
+                 Topic: orders
+                       |
+                +------+------+
+                |             |
+           order-group    statistics-group
+                |             |
+           订单处理服务     统计分析服务
+
+
+订单处理服务需要处理订单。
+
+统计分析服务需要统计订单金额。
+
+两个消费者组都可以读取同一份订单消息。
+
+而且它们的消费进度相互独立。
+
+例如：
+消费者组	当前消费位置
+order-group	Offset 1000
+statistics-group	Offset 800
+
+这意味着订单处理服务已经读取到第 1000 条消息，而统计分析服务只读取到第 800 条。
+
+互不影响。
+4. Offset 是什么？
+Offset 就是消息在某个 Partition 中的位置编号。
+
+例如：
+orders-0
+
+Offset 0：订单A
+Offset 1：订单B
+Offset 2：订单C
+Offset 3：订单D
+Offset 4：订单E
+
+
+消费者读取到 Offset 3 后，可以提交消费进度。
+
+Kafka 会保存消费者组的消费位置。
+
+这些消费进度通常存储在 Kafka 内部 Topic：
+__consumer_offsets
+
+
+因此，即使消费者程序重启，也可以根据已经提交的 Offset 继续消费。
+
+这里要注意：
+
+Offset 提交不等于业务处理成功。
+
+如果业务已经处理成功，但提交 Offset 失败，重启后可能重复处理。
+
+所以企业开发中经常需要实现业务幂等性。
+
+例如订单处理时，可以通过订单编号判断订单是否已经处理过。
+
+六、Broker 故障恢复
+这一部分是本节课的重点实战。
+1. 假设 Broker1 突然宕机
+原来集群：
+Broker1       Broker2       Broker3
+   |             |             |
+ Leader        Follower      Follower
+   |             |             |
+   +-------------+-------------+
+
+
+假设三个副本都在 ISR 中：
+ISR = [Broker1, Broker2, Broker3]
+
+
+现在 Broker1 突然宕机。
+
+Kafka 会检测到 Broker1 不可用。
+
+然后从剩余的合格副本中选举新的 Leader。
+Broker1：宕机
+
+Broker2：新 Leader
+Broker3：Follower
+
+
+这样消费者就可以继续读取数据，生产者也可以继续向新的 Leader 写入数据（前提是集群仍满足写入条件）。
+
+
+
+
+
+
+
+
+chemacabeza.dev
+
+
+这就是 Kafka 的自动故障转移机制。
+2. 如果 Broker1 恢复了呢？
+假设 Broker1 修复后重新启动。
+
+它不会直接抢回 Leader 位置。
+
+通常会先作为 Follower，从当前 Leader 同步数据。
+Broker1：Follower
+Broker2：Leader
+Broker3：Follower
+
+
+数据同步完成后，Broker1 重新加入 ISR。
+
+是否重新将 Leader 切回 Broker1，取决于分区 Leader 选举配置和后续集群状态变化。
+3. 如果所有 ISR 副本都故障了呢？
+这个情况更加严重。
+
+例如：
+Broker1：宕机
+Broker2：宕机
+Broker3：宕机
+
+
+或者原来的 ISR 副本全部不可用。
+
+Kafka 无法从当前可用的同步副本中正常选举 Leader。
+
+如果配置允许不干净的 Leader 选举：
+unclean.leader.election.enable=true
+
+
+Kafka 可能从不在 ISR 中的副本中选举 Leader。
+
+但是有可能造成数据丢失。
+
+企业环境通常更倾向于：
+unclean.leader.election.enable=false
+
+
+即宁可暂时无法提供服务，也尽量不使用落后副本作为 Leader。
+
+这就是数据可靠性和服务可用性之间的权衡。
+4. Kafka 故障恢复流程总结
+Broker 故障恢复流程
+1. 检测故障
+   
+   Kafka 发现 Broker 心跳或网络连接异常。
+2. Controller 处理故障
+   
+   更新集群元数据和分区状态。
+3. 选举新 Leader
+   
+   从合格的 ISR 副本中选举新的 Leader。
+4. 恢复消息读写
+   
+   Producer 和 Consumer 重新连接可用的 Leader。
+5. 原 Broker 恢复
+   
+   原 Broker 重新加入集群，并追赶落后的数据。
+
+
+七、Kafka 企业级配置
+理解了上面的机制，现在我们看企业环境中常用的配置。
+
+假设有三个 Broker：
+master  192.168.79.10
+worker1 192.168.79.11
+worker2 192.168.79.12
+
+
+如果采用三个节点同时承担 Broker 和 Controller 的 KRaft 模式，可以使用下面的配置思路。
+1. KRaft 配置
+每台机器都需要配置唯一的 node.id。
+
+master：
+process.roles=broker,controller
+node.id=1
+
+controller.quorum.voters=1@master:9093,2@worker1:9093,3@worker2:9093
+
+listeners=PLAINTEXT://master:9092,CONTROLLER://master:9093
+advertised.listeners=PLAINTEXT://master:9092
+
+controller.listener.names=CONTROLLER
+inter.broker.listener.name=PLAINTEXT
+
+
+worker1：
+process.roles=broker,controller
+node.id=2
+
+controller.quorum.voters=1@master:9093,2@worker1:9093,3@worker2:9093
+
+listeners=PLAINTEXT://worker1:9092,CONTROLLER://worker1:9093
+advertised.listeners=PLAINTEXT://worker1:9092
+
+controller.listener.names=CONTROLLER
+inter.broker.listener.name=PLAINTEXT
+
+
+worker2：
+process.roles=broker,controller
+node.id=3
+
+controller.quorum.voters=1@master:9093,2@worker1:9093,3@worker2:9093
+
+listeners=PLAINTEXT://worker2:9092,CONTROLLER://worker2:9093
+advertised.listeners=PLAINTEXT://worker2:9092
+
+controller.listener.names=CONTROLLER
+inter.broker.listener.name=PLAINTEXT
+
+
+注意：
+- 三台机器的 node.id 必须不同。
+- 三台机器的 controller.quorum.voters 保持一致。
+- 每台机器的监听地址使用自己的主机名。
+- 三台机器必须能够通过主机名互相访问。
+- 9092 用于 Broker 通信，9093 用于 Controller 通信。
+这是一种三节点混合角色部署方式，适合我们的学习环境。大型生产集群还可以把 Controller 和 Broker 分开部署。
+2. Topic 副本配置
+创建订单 Topic：
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --create \
+  --topic orders \
+  --partitions 3 \
+  --replication-factor 3
+
+
+3. 查看副本情况
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --describe \
+  --topic orders
+
+
+输出示意：
+Topic: orders
+Partition: 0
+Leader: 1
+Replicas: 1,2,3
+Isr: 1,2,3
+
+Topic: orders
+Partition: 1
+Leader: 2
+Replicas: 2,3,1
+Isr: 2,3,1
+
+Topic: orders
+Partition: 2
+Leader: 3
+Replicas: 3,1,2
+Isr: 3,1,2
+
+
+重点关注三个字段：
+字段	含义
+Leader	当前负责该分区读写的 Broker
+Replicas	该分区的全部副本
+Isr	当前同步副本
+
+如果 Replicas 有三个节点，但是 Isr 只有两个，就说明有一个副本暂时没有处于同步状态。
+4. 生产者可靠性配置
+生产者配置示例：
+acks=all
+enable.idempotence=true
+retries=2147483647
+
+
+作用：
+- acks=all：等待 ISR 确认。
+- enable.idempotence=true：启用幂等生产者，减少重试造成的重复写入。
+- retries：允许失败后重试。
+注意：幂等生产者可以减少 Kafka 写入层面的重复消息，但不代表整个业务系统自动实现了端到端恰好一次。
+5. Broker 可靠性配置
+default.replication.factor=3
+
+min.insync.replicas=2
+
+unclean.leader.election.enable=false
+
+
+这里有个区别：
+
+default.replication.factor 主要影响没有显式指定副本数的新建 Topic，不会自动修改已有 Topic 的副本数量。
+
+min.insync.replicas 是 Broker 默认配置，可以通过 Topic 级别配置覆盖。
+
+八、Kafka 企业级运维常用命令
+这些命令可以加入你的 WinLinuxTool Linux 命令库。
+命令用途	命令示例
+查看集群 Broker 信息	kafka-broker-api-versions.sh --bootstrap-server master:9092
+查看所有 Topic	kafka-topics.sh --bootstrap-server master:9092 --list
+查看 Topic 副本信息	kafka-topics.sh --bootstrap-server master:9092 --describe --topic orders
+查看消费者组	kafka-consumer-groups.sh --bootstrap-server master:9092 --list
+查看消费者组详情	kafka-consumer-groups.sh --bootstrap-server master:9092 --describe --group order-group
+查看消费者组状态	kafka-consumer-groups.sh --bootstrap-server master:9092 --describe --group order-group --state
+查看消费者组成员	kafka-consumer-groups.sh --bootstrap-server master:9092 --describe --group order-group --members --verbose
+查看 KRaft Quorum 状态	kafka-metadata-quorum.sh --bootstrap-server master:9092 describe --status
+查看 KRaft 副本状态	kafka-metadata-quorum.sh --bootstrap-server master:9092 describe --replication
+
+这些脚本通常位于 Kafka 安装目录的 bin 目录下。
+重要：监控哪些指标？
+企业运维时不能只看 Kafka 进程是否存活，还需要关注：
+监控指标	关注内容
+UnderReplicatedPartitions	是否存在未充分复制的分区
+UnderMinIsrPartitionCount	ISR 是否低于最小同步副本数
+OfflinePartitionsCount	是否存在不可用分区
+ActiveControllerCount	是否有且只有一个活动 Controller
+Consumer Lag	消费者落后了多少条消息
+BytesInPerSec	每秒写入流量
+BytesOutPerSec	每秒读取流量
+RequestHandlerAvgIdlePercent	请求处理线程空闲程度
+
+尤其需要关注 Consumer Lag。
+
+例如：
+最新消息 Offset：10000
+消费者 Offset：8000
+
+Consumer Lag = 2000
+
+
+表示消费者还落后 2000 条消息。
+
+如果 Lag 持续增加，说明消费者处理速度可能跟不上生产者。
+
+
+九、本节课综合实战：模拟 Kafka Broker 故障
+下面给你安排一个真正的集群实验。
+建议动手完成
+实验一：验证 Kafka 副本机制
+1. 在三台机器上启动 Kafka。
+2. 创建一个三个分区、三个副本的 Topic。
+3. 查看 Topic 的 Leader、Replicas 和 ISR。
+4. 向 Topic 写入测试消息。
+生产者：
+kafka-console-producer.sh \
+  --bootstrap-server master:9092 \
+  --topic orders
+
+
+输入：
+order001
+order002
+order003
+order004
+
+
+消费者：
+kafka-console-consumer.sh \
+  --bootstrap-server master:9092 \
+  --topic orders \
+  --from-beginning
+
+
+实验二：模拟 Broker 故障
+假设 master 上的 Kafka Broker 正在运行。
+
+先查看：
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --describe \
+  --topic orders
+
+
+然后在 master 上停止 Kafka：
+# 如果使用 systemd 管理
+systemctl stop kafka
+
+
+如果使用 Kafka 自带脚本启动，则使用对应的停止方式。
+
+接着在 worker1 上查看：
+kafka-topics.sh \
+  --bootstrap-server worker1:9092 \
+  --describe \
+  --topic orders
+
+
+观察：
+- Leader 有没有发生变化？
+- ISR 是否发生变化？
+- Topic 是否仍然可以正常读写？
+如果 master 同时承担 Controller 和 Broker 角色，停止它还会触发 Controller 重新选举。
+
+因此你还可以观察 KRaft Quorum：
+kafka-metadata-quorum.sh \
+  --bootstrap-server worker1:9092 \
+  describe --status
+
+
+实验三：恢复 Broker
+重新启动 master：
+systemctl start kafka
+
+
+再次查看：
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --describe \
+  --topic orders
+
+
+观察原来的 Broker 是否重新加入 ISR。
+
+注意：Broker 恢复后，副本追赶数据需要时间，不要假设启动成功就代表数据已经同步完成。
+实验四：模拟消费者组
+启动三个消费者，使用相同的 Group ID：
+kafka-console-consumer.sh \
+  --bootstrap-server master:9092 \
+  --topic orders \
+  --group order-group
+
+
+在另外两个终端也执行同样的命令。
+
+然后查看：
+kafka-consumer-groups.sh \
+  --bootstrap-server master:9092 \
+  --describe \
+  --group order-group
+
+
+观察三个消费者如何分配三个 Partition。
+
+十、本节课知识总结
+这节课实际上解决了 Kafka 的四个核心问题：
+问题	Kafka 解决方案
+谁管理整个 Kafka 集群？	KRaft Controller
+一台机器坏了，数据怎么办？	Replication 副本复制
+如何保证副本数据可靠？	ISR、acks、min.insync.replicas
+消费者如何并行处理消息？	Consumer Group
+Broker 宕机如何恢复？	Leader 重新选举、副本追赶
+
+再记住几个关键关系：
+KRaft
+  |
+  +-- Controller Quorum
+          |
+          +-- 管理集群元数据
+
+Topic
+  |
+  +-- Partition
+          |
+          +-- Leader
+          +-- Follower
+          +-- ISR
+
+Consumer Group
+  |
+  +-- Consumer1
+  +-- Consumer2
+  +-- Consumer3
+          |
+          +-- 分配 Partition
+          +-- 保存 Offset
+
+
+十一、一个容易混淆的问题
+这里特别强调一下：
+
+Kafka 的 KRaft 高可用和 Kafka 的数据副本高可用是两套不同的机制。
+对比	KRaft	Replication
+解决问题	集群元数据管理	消息数据可靠性
+核心对象	Controller	Partition
+工作机制	Raft 共识	Leader/Follower 复制
+故障处理	Controller 重新选举	Partition Leader 重新选举
+
+例如：
+
+即使 Kafka 有三个 Controller，如果 Topic 只设置一个副本，Broker 故障时仍然可能导致数据不可用。
+
+反过来，即使 Topic 有三个副本，如果 KRaft Controller Quorum 失去多数派，集群也可能无法正常进行元数据管理。
+
+所以企业级 Kafka 必须同时考虑这两套高可用机制。
+
+十二、第15课学习目标
+建议下一课进入实时计算领域：
+
+第15课：Flink 实时流处理基础与集群部署
+
+核心学习内容：
+1. Flink 的架构与运行原理。
+2. JobManager、TaskManager。
+3. Flink Standalone 集群部署。
+4. DataStream API。
+5. 有界数据与无界数据。
+6. Flink 与 Kafka 集成。
+7. 实时数据处理案例。
+下一阶段我们将把前面学过的 Kafka、Hadoop、HDFS、Spark、HBase 串联起来，逐步构建完整的大数据处理平台。
+
+你也可以在明天继续做一次 Kafka 故障恢复专项练习：
+???明天进行 Kafka 故障恢复实战轻点设置
+
+本节课结束。

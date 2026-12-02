@@ -1,0 +1,1064 @@
+第8课：Linux 用户权限与安全机制
+网络安全与白帽黑客实战课程
+ 第8课
+ 实战教学
+
+
+本节课非常重要。
+
+在 Linux 安全领域，权限管理是系统安全的基础，也是后续学习 Linux 提权（Privilege Escalation）的重要前置知识。
+
+很多黑客攻击 Linux 服务器后，最初只能获得普通用户权限，接下来就会尝试寻找系统权限配置中的问题，进一步获得 root 权限。
+
+今天我们就从 Linux 用户和文件权限开始，逐步理解这些机制。
+一、本节课学习目标
+学完本节课，你应该掌握：
+1. Linux 用户和用户组的管理。
+2. Linux 文件权限的组成与计算。
+3. chmod、chown、chgrp 权限管理命令。
+4. sudo 权限提升机制。
+5. SUID、SGID、Sticky Bit 特殊权限。
+6. Linux 用户密码和账户安全。
+7. Linux 常见权限配置风险。
+8. 了解 Linux 本地权限提升的基本原理。
+
+二、Linux 用户与用户组
+2.1 为什么 Linux 需要用户？
+假设一台 Linux 服务器上有三个用户：
+root
+zhangsan
+lisi
+
+
+他们登录同一台服务器。
+
+如果没有权限控制，那么：
+- zhangsan 可以修改 lisi 的文件。
+- lisi 可以删除系统配置。
+- 普通用户可以修改系统关键文件。
+这显然是不安全的。
+
+所以 Linux 使用用户和用户组管理系统资源的访问权限。
+
+Linux 中主要有三种用户身份：
+用户类型	说明
+root	超级管理员，UID 通常为 0
+系统用户	供系统服务和进程使用
+普通用户	日常登录和操作系统
+
+特别注意：root 用户并不是因为用户名叫 root 才有超级权限，而是因为它的 UID 为 0。
+2.2 查看当前用户
+whoami
+
+
+查看当前用户：
+id
+
+
+示例：
+uid=1000(kali) gid=1000(kali) groups=1000(kali),27(sudo)
+
+
+解释：
+参数	含义
+uid	用户 ID
+gid	主组 ID
+groups	用户所属的所有组
+
+这里说明：
+- 当前用户名：kali
+- 用户 UID：1000
+- 主组：kali
+- 额外所属组：sudo
+可以看到，kali 属于 sudo 组，因此通常具有使用 sudo 的权限（还要看 sudoers 配置）。
+2.3 查看系统用户
+cat /etc/passwd
+
+
+例如：
+root:x:0:0:root:/root:/bin/bash
+kali:x:1000:1000:Kali,,,:/home/kali:/bin/bash
+
+
+每一行代表一个用户。
+
+字段格式：
+用户名:密码占位符:UID:GID:用户描述:家目录:登录Shell
+
+
+例如：
+kali:x:1000:1000:Kali:/home/kali:/bin/bash
+
+
+其中：
+- kali：用户名。
+- x：密码信息存放在 /etc/shadow 中。
+- 1000：用户 UID。
+- 1000：主组 GID。
+- Kali：用户描述。
+- /home/kali：家目录。
+- /bin/bash：登录后使用的 Shell。
+安全知识：
+
+/etc/passwd 通常允许普通用户读取，因为系统需要查询用户信息。
+
+但是密码哈希存放在：
+/etc/shadow
+
+
+普通用户通常无法直接读取它。
+2.4 查看用户组
+cat /etc/group
+
+
+示例：
+root:x:0:
+sudo:x:27:kali
+kali:x:1000:
+
+
+字段格式：
+组名:密码占位符:GID:组成员
+
+
+这里说明 kali 用户属于 sudo 组。
+
+三、Linux 用户管理命令
+下面开始实战。
+
+建议在 Kali Linux 中操作。
+3.1 创建用户
+sudo useradd -m hacker
+
+
+解释：
+- useradd：创建用户。
+- -m：自动创建家目录。
+- hacker：用户名。
+设置密码：
+sudo passwd hacker
+
+
+3.2 创建用户组
+sudo groupadd hackers
+
+
+将用户添加到 hackers 组：
+sudo usermod -aG hackers hacker
+
+
+参数解释：
+- -a：追加，不覆盖原来的附加组。
+- -G：指定附加组。
+- hackers：目标用户组。
+注意：如果忘记使用 -a，只使用 -G，可能会覆盖用户原有的附加组列表。
+
+查看：
+id hacker
+
+
+3.3 删除用户
+sudo userdel hacker
+
+
+同时删除家目录：
+sudo userdel -r hacker
+
+
+3.4 切换用户
+su - hacker
+
+
+切换到 hacker 用户。
+
+返回原来的用户：
+exit
+
+
+
+四、Linux 文件权限机制
+这是本节课最重要的部分之一。
+4.1 查看文件权限
+执行：
+ls -l
+
+
+例如：
+-rwxr-xr-- 1 kali kali 1024 Dec 2 test.sh
+
+
+我们重点看：
+-rwxr-xr--
+
+
+它代表文件的权限。
+
+可以分成四部分：
+-   rwx   r-x   r--
+│    │     │     │
+│    │     │     └── 其他用户权限
+│    │     └──────── 所属组权限
+│    └────────────── 文件所有者权限
+└────────────────── 文件类型
+
+
+第一位表示文件类型：
+符号	含义
+-	普通文件
+d	目录
+l	符号链接
+c	字符设备
+b	块设备
+
+后面九位分为三组：
+权限对象	符号	说明
+所有者	rwx	文件所有者
+所属组	r-x	所属用户组
+其他用户	r--	其他所有用户
+
+4.2 r、w、x 分别代表什么？
+权限	数值	普通文件	目录
+r	4	读取文件内容	列出目录内容
+w	2	修改文件内容	创建、删除、重命名目录中的项目
+x	1	执行文件	进入目录、访问目录中的项目
+
+这里有个非常重要的知识点：
+
+目录的 x 权限代表能否进入目录和访问其中的文件，而不是执行目录。
+
+例如：
+chmod 600 test.txt
+
+
+表示：
+rw-------
+
+
+只有所有者可以读取和修改文件。
+4.3 Linux 权限数字计算
+Linux 使用数字表示权限。
+r = 4
+w = 2
+x = 1
+
+
+把它们相加即可。
+权限	计算	数字
+---	0	0
+--x	1	1
+-w-	2	2
+-wx	2+1	3
+r--	4	4
+r-x	4+1	5
+rw-	4+2	6
+rwx	4+2+1	7
+
+例如：
+chmod 755 test.sh
+
+
+表示：
+所有者：rwx = 7
+所属组：r-x = 5
+其他人：r-x = 5
+
+
+最终：
+-rwxr-xr-x
+
+
+再看一个：
+chmod 644 test.txt
+
+
+表示：
+所有者：rw- = 6
+所属组：r-- = 4
+其他人：r-- = 4
+
+
+
+五、chmod、chown、chgrp 权限管理
+5.1 chmod 修改权限
+创建测试文件：
+touch test.txt
+
+
+设置权限：
+chmod 755 test.txt
+
+
+查看：
+ls -l test.txt
+
+
+还可以使用字母方式：
+chmod u+x test.txt
+
+
+参数：
+符号	含义
+u	所有者
+g	所属组
+o	其他用户
+a	所有人
++	添加权限
+-	删除权限
+=	设置指定权限
+
+例如：
+chmod u+x test.sh
+chmod g-w test.txt
+chmod o-r test.txt
+chmod a+r test.txt
+
+
+递归修改目录权限：
+chmod -R 755 /opt/test
+
+
+注意：不要随意对系统目录使用递归 chmod，可能破坏系统安全配置。
+5.2 chown 修改文件所有者
+例如：
+sudo chown hacker test.txt
+
+
+将 test.txt 的所有者改成 hacker。
+
+同时修改所有者和所属组：
+sudo chown hacker:hackers test.txt
+
+
+递归修改：
+sudo chown -R hacker:hackers /opt/test
+
+
+5.3 chgrp 修改所属组
+sudo chgrp hackers test.txt
+
+
+将文件所属组修改为 hackers。
+
+六、sudo 权限提升机制
+这一部分与网络安全关系非常大。
+6.1 什么是 sudo？
+假设：
+当前用户：kali
+
+
+普通用户不能直接修改系统关键文件：
+echo test > /etc/test.conf
+
+
+通常会提示：
+Permission denied
+
+
+但是可以使用：
+sudo sh -c 'echo test > /etc/test.conf'
+
+
+因为 sudo 可以让用户在授权范围内，以其他用户（默认通常是 root）的身份执行命令。
+
+可以理解为：
+普通用户
+   |
+   | sudo
+   v
+检查 sudoers 授权规则
+   |
+   v
+允许执行？
+   |
+   v
+以授权身份执行命令
+
+
+6.2 sudo 常见命令
+以 root 身份执行命令：
+sudo whoami
+
+
+输出：
+root
+
+
+进入 root Shell：
+sudo -i
+
+
+退出：
+exit
+
+
+查看当前用户允许执行哪些 sudo 命令：
+sudo -l
+
+
+这个命令对安全审计非常重要。
+6.3 sudo 权限配置
+配置文件：
+/etc/sudoers
+
+
+推荐使用：
+sudo visudo
+
+
+例如：
+kali ALL=(ALL:ALL) ALL
+
+
+含义：
+- kali：用户。
+- 第一个 ALL：允许在哪些主机上生效。
+- (ALL:ALL)：可以以哪些用户和组的身份执行。
+- 最后一个 ALL：允许执行所有命令。
+还可以给某个用户组授权：
+%sudo ALL=(ALL:ALL) ALL
+
+
+注意：
+
+不要直接用普通编辑器修改 sudoers，使用 visudo 可以检查语法错误，避免配置错误导致 sudo 无法使用。
+
+七、SUID、SGID、Sticky Bit 特殊权限
+本节重点：Linux 提权基础
+普通文件权限只有：
+rwx rwx rwx
+
+
+但是 Linux 还有三种特殊权限：
+- SUID
+- SGID
+- Sticky Bit
+它们在 Linux 安全审计和权限提升分析中非常重要。
+7.1 SUID：以文件所有者身份执行
+假设：
+文件所有者：root
+文件权限：rwsr-xr-x
+
+
+当普通用户执行这个程序时，程序在运行期间可以获得文件所有者的有效用户身份。
+
+如果文件所有者是 root，那么程序可能以 root 的有效身份运行。
+
+例如：
+ls -l /usr/bin/passwd
+
+
+你可能看到：
+-rwsr-xr-x 1 root root ... /usr/bin/passwd
+
+
+为什么 passwd 要设置 SUID？
+
+因为普通用户修改自己的密码时，需要更新：
+/etc/shadow
+
+
+而这个文件通常只有 root 才能修改。
+
+因此 passwd 程序通过 SUID 机制，在运行时获得必要的权限，完成密码修改。
+
+原理：
+普通用户执行 passwd
+UID = 1000
+真实用户身份
+
+执行 root 所有的 SUID 程序
+EUID = 0
+有效用户身份
+
+程序获得所需权限，执行密码修改
+
+注意：
+- RUID：真实用户 ID。
+- EUID：有效用户 ID。
+SUID 并不意味着普通用户永久变成 root，而是程序运行时具有相应的有效身份。
+7.2 如何设置 SUID？
+chmod u+s test.sh
+
+
+查看：
+ls -l test.sh
+
+
+可能看到：
+-rwsr-xr-x
+
+
+其中：
+s
+
+
+就是 SUID 标志。
+
+也可以使用数字：
+chmod 4755 test.sh
+
+
+这里：
+4 = SUID
+7 = 所有者权限
+5 = 所属组权限
+5 = 其他用户权限
+
+
+7.3 SGID：以文件所属组身份执行
+SGID 有两种常见用途：
+
+用途一：普通可执行文件
+
+当执行带 SGID 的程序时，程序的有效组身份可以变成文件所属组。
+
+用途二：目录
+
+如果目录设置了 SGID，那么在该目录下新建的文件和子目录通常会继承该目录的所属组。
+
+例如：
+sudo mkdir /opt/share
+sudo chown root:hackers /opt/share
+sudo chmod 2775 /opt/share
+
+
+查看：
+ls -ld /opt/share
+
+
+可能看到：
+drwxrwsr-x
+
+
+这里的 s 表示 SGID。
+
+这样 hackers 组成员在目录中创建文件时，新文件会继承 hackers 组。
+7.4 Sticky Bit：防止随意删除其他用户的文件
+最经典的例子：
+ls -ld /tmp
+
+
+通常会看到：
+drwxrwxrwt
+
+
+最后的：
+t
+
+
+代表 Sticky Bit。
+
+为什么 /tmp 需要这个权限？
+
+因为 /tmp 是公共临时目录，多个用户都可以创建文件。
+
+如果没有 Sticky Bit，拥有目录写权限的用户可能删除其他用户创建的文件。
+
+设置 Sticky Bit：
+chmod +t /opt/share
+
+
+数字方式：
+chmod 1777 /opt/share
+
+
+7.5 三种特殊权限对比
+权限	数字	作用
+SUID	4	程序以文件所有者的有效身份运行
+SGID	2	程序以文件所属组的有效身份运行；目录下新文件继承所属组
+Sticky Bit	1	限制公共目录中删除其他用户文件
+
+记住：
+4 = SUID
+2 = SGID
+1 = Sticky Bit
+
+
+
+八、Linux 权限提升与安全审计
+现在进入黑客技术相关内容。
+
+假设你通过漏洞获得了一台 Linux 服务器的普通用户权限：
+攻击者
+  |
+  v
+获得普通用户 Shell
+  |
+  v
+查看当前用户
+  |
+  v
+检查 sudo 权限
+  |
+  v
+检查 SUID 程序
+  |
+  v
+检查文件权限配置
+  |
+  v
+分析是否存在权限提升风险
+
+
+这就是 Linux 本地权限提升分析的基本思路。
+
+注意：以下实验只在自己的 Kali 或授权靶机中进行。
+8.1 检查 sudo 权限
+sudo -l
+
+
+重点检查：
+- 是否允许执行全部命令。
+- 是否存在不需要密码的 sudo 规则。
+- 是否允许执行具有特殊功能的程序。
+- 是否存在配置过于宽松的授权。
+例如：
+(ALL) NOPASSWD: ALL
+
+
+表示用户可以免密码执行所有 sudo 命令。
+
+这是一项非常危险的配置。
+8.2 查找系统中的 SUID 文件
+find / -perm -4000 -type f 2>/dev/null
+
+
+解释：
+参数	含义
+/	从根目录开始搜索
+-perm -4000	查找设置了 SUID 位的文件
+-type f	只查找普通文件
+2>/dev/null	隐藏权限不足等错误信息
+
+例如可能发现：
+/usr/bin/passwd
+/usr/bin/su
+/usr/bin/mount
+/usr/bin/umount
+
+
+这些文件中有些是系统正常需要的。
+
+重点：发现 SUID 文件不代表存在漏洞。
+
+真正需要分析的是：
+1. 这个程序是否必要？
+2. 文件是否属于 root？
+3. 普通用户是否可以修改它？
+4. 程序是否存在不安全的功能或调用方式？
+5. 是否存在已知漏洞？
+8.3 查找可被普通用户修改的关键文件
+查看系统配置文件权限：
+ls -l /etc/passwd
+ls -l /etc/shadow
+ls -l /etc/sudoers
+
+
+正常情况下，普通用户不应该拥有修改这些关键文件的权限。
+
+还可以检查：
+find /etc -writable -type f 2>/dev/null
+
+
+查看当前用户能够写入的配置文件。
+
+如果普通用户能够修改系统关键配置文件，就可能产生严重的安全风险。
+8.4 检查 Linux Capabilities
+这是一个进阶知识。
+
+除了传统的 root 和普通用户权限，Linux 还有一种机制叫：
+
+Linux Capabilities（能力机制）。
+
+它可以将 root 的部分权限拆分成独立能力。
+
+例如：
+CAP_NET_RAW
+CAP_NET_BIND_SERVICE
+CAP_SYS_ADMIN
+
+
+分别涉及：
+- CAP_NET_RAW：使用原始网络套接字等能力。
+- CAP_NET_BIND_SERVICE：绑定低于 1024 的端口。
+- CAP_SYS_ADMIN：包含范围很广的系统管理能力。
+查看文件的 Capabilities：
+getcap -r / 2>/dev/null
+
+
+例如：
+/usr/bin/ping cap_net_raw=ep
+
+
+说明 ping 程序具有 CAP_NET_RAW 能力。
+
+注意：Capabilities 也是权限提升和安全审计的重要检查对象，不能只关注 SUID。
+
+九、Linux 用户密码与账户安全
+9.1 密码存储在哪里？
+主要涉及：
+/etc/passwd
+/etc/shadow
+
+
+其中：
+- /etc/passwd：保存用户基本信息。
+- /etc/shadow：保存密码哈希及密码有效期等信息。
+查看：
+sudo cat /etc/shadow
+
+
+密码通常不是明文，而是经过密码哈希算法处理后保存。
+9.2 密码哈希与加密的区别
+这里有一个非常重要的概念：
+
+哈希不是加密。
+
+加密：
+明文 → 加密 → 密文
+密文 → 解密 → 明文
+
+
+哈希：
+密码 → 哈希算法 → 哈希值
+
+
+哈希通常是单向的，不能直接通过哈希值还原原始密码。
+
+例如：
+password123
+     |
+     v
+密码哈希算法
+     |
+     v
+$y$...（示意）
+
+
+Linux 常见密码哈希算法包括：
+- yescrypt
+- SHA-512 crypt
+- bcrypt（部分 Linux 环境）
+Kali 和现代 Linux 系统可能使用 yescrypt。
+9.3 锁定用户账户
+锁定：
+sudo passwd -l hacker
+
+
+解锁：
+sudo passwd -u hacker
+
+
+查看账户信息：
+sudo passwd -S hacker
+
+
+设置密码有效期：
+sudo chage -M 90 hacker
+
+
+表示密码最长有效期为 90 天。
+
+十、Linux 安全实验
+下面通过实际操作加深理解。
+
+建议使用 Kali Linux，创建一个专门的测试用户。
+实验一：用户和用户组管理
+创建用户：
+sudo useradd -m testuser
+sudo passwd testuser
+
+
+创建用户组：
+sudo groupadd security
+
+
+添加用户到组：
+sudo usermod -aG security testuser
+
+
+查看：
+id testuser
+
+
+实验二：文件权限实验
+创建文件：
+touch security.txt
+
+
+设置权限：
+chmod 640 security.txt
+
+
+查看：
+ls -l security.txt
+
+
+思考：
+- 文件所有者可以做什么？
+- 所属组可以做什么？
+- 其他用户可以做什么？
+实验三：SUID 权限观察
+查看 passwd：
+ls -l /usr/bin/passwd
+
+
+观察其中的：
+rws
+
+
+然后查看：
+stat /usr/bin/passwd
+
+
+重点观察：
+Uid
+Gid
+
+
+理解文件所有者与执行者的区别。
+实验四：sudo 权限检查
+sudo -l
+
+
+观察当前 Kali 用户具有哪些 sudo 权限。
+
+再执行：
+sudo whoami
+
+
+观察输出结果。
+实验五：SUID 文件审计
+执行：
+find / -perm -4000 -type f 2>/dev/null
+
+
+记录输出。
+
+判断哪些是系统正常程序，哪些需要进一步调查。
+
+十一、本节课知识总结
+知识点	核心命令或文件
+查看用户	whoami、id
+用户信息	/etc/passwd
+密码信息	/etc/shadow
+用户组	/etc/group
+创建用户	useradd
+创建用户组	groupadd
+修改用户	usermod
+文件权限	chmod
+修改所有者	chown
+修改所属组	chgrp
+权限提升	sudo
+SUID 检查	find / -perm -4000
+Capabilities	getcap
+密码管理	passwd、chage
+
+需要重点记住：
+普通权限：
+r = 4
+w = 2
+x = 1
+
+特殊权限：
+SUID       = 4
+SGID       = 2
+Sticky Bit = 1
+
+身份：
+UID  = 真实用户身份标识
+EUID = 有效用户身份标识
+GID  = 用户组身份标识
+
+
+
+十二、本节课练习题
+建议先自己回答，再看答案。
+
+1. Linux 中 UID 为 0 的用户代表什么？
+
+A. 普通用户
+
+B. 系统用户
+
+C. 超级管理员身份
+
+D. 用户组
+
+2. chmod 755 test.sh 表示什么？
+
+A. 所有人只有读取权限
+
+B. 所有者具有 rwx，其他人具有 r-x
+
+C. 所有者只有 rw
+
+D. 所有人都具有 rwx
+
+3. SUID 的主要作用是什么？
+
+A. 让文件自动加密
+
+B. 让程序以文件所有者的有效身份运行
+
+C. 让所有用户都能删除文件
+
+D. 修改文件所属组
+
+4. Linux 中哪个文件保存用户密码哈希？
+
+A. /etc/passwd
+
+B. /etc/group
+
+C. /etc/shadow
+
+D. /etc/hosts
+
+5. sudo -l 有什么作用？
+
+A. 查看系统 IP
+
+B. 查看用户允许使用的 sudo 权限
+
+C. 查看所有进程
+
+D. 查看所有文件权限
+
+6. 以下哪种特殊权限常用于 /tmp 目录？
+
+A. SUID
+
+B. SGID
+
+C. Sticky Bit
+
+D. CAP_SYS_ADMIN
+
+7. 以下命令的作用是什么？
+find / -perm -4000 -type f 2>/dev/null
+
+
+8. 为什么普通用户可以通过 /usr/bin/passwd 修改自己的密码，却不能直接修改 /etc/shadow？
+第8课在线测验
+0/7 已作答
+
+1. Linux 中 UID 为 0 的用户代表什么？
+
+A. 普通用户
+
+B. 系统用户
+
+C. 超级管理员身份
+
+D. 用户组
+
+
+
+2. chmod 755 test.sh 表示什么？
+
+A. 所有人只有读取权限
+
+B. 所有者 rwx，其他人 r-x
+
+C. 所有者只有 rw
+
+D. 所有人 rwx
+
+
+
+3. SUID 的主要作用是什么？
+
+A. 文件自动加密
+
+B. 程序以文件所有者的有效身份运行
+
+C. 所有用户都能删除文件
+
+D. 修改文件所属组
+
+
+
+4. 哪个文件保存用户密码哈希？
+
+A. /etc/passwd
+
+B. /etc/group
+
+C. /etc/shadow
+
+D. /etc/hosts
+
+
+
+5. sudo -l 有什么作用？
+
+A. 查看系统 IP
+
+B. 查看用户允许使用的 sudo 权限
+
+C. 查看所有进程
+
+D. 查看所有文件权限
+
+
+
+6. 哪种特殊权限常用于 /tmp？
+
+A. SUID
+
+B. SGID
+
+C. Sticky Bit
+
+D. CAP_SYS_ADMIN
+
+
+
+7. find / -perm -4000 -type f 的作用是什么？
+
+A. 查找所有普通文件
+
+B. 查找所有 SUID 普通文件
+
+C. 查找所有可执行文件
+
+D. 查找所有 root 用户
+
+
+提交答案重新测试
+
+额外思考题：
+
+假设你获得了一台 Linux 服务器的普通用户 Shell，你会按照什么顺序检查系统，判断是否存在权限提升风险？
+
+这道题没有唯一答案，尝试结合本节课的 sudo、SUID、Capabilities 等知识回答。
+
+十三、下一课预告
+第9课
+下一阶段：Linux 安全实战
+
+Linux 系统安全加固与日志审计
+
+主要内容：
+- SSH 安全配置与暴力破解防护
+- Linux 防火墙 iptables / nftables
+- fail2ban 入侵防护
+- Linux 系统日志分析
+- 登录记录与异常行为排查
+- Linux 安全基线检查
+
+
+
+
+
+
+
+
+linuxsecurity.com
+
+
+
+本节课最重要的知识是：Linux 权限机制不仅决定谁能访问文件，更决定程序运行时能够获得什么身份和能力。
+
+理解这一点，后续学习 Linux 本地权限提升、漏洞利用和系统安全审计就有了基础。

@@ -1,0 +1,779 @@
+第9课：Linux 进程与系统服务安全
+网络安全与白帽黑客实战课程
+ Linux 安全基础
+
+
+本节课主要学习 Linux 系统中的进程、服务、监听端口和启动项。
+
+这节课非常重要，因为我们进行 Linux 服务器安全检查、漏洞排查、入侵检测和渗透测试时，都需要掌握这些知识。
+
+本节课的核心目标：
+1. 掌握 Linux 进程的查看、管理和排查。
+2. 理解 Linux 系统服务的运行机制。
+3. 查看系统开放了哪些监听端口。
+4. 排查可疑进程和异常网络连接。
+5. 检查 Linux 系统启动项，发现潜在的持久化后门。
+实验环境：Kali Linux 和 Ubuntu 16.04 靶机。
+
+一、Linux 进程基础
+1.1 什么是进程？
+简单理解：
+
+进程就是正在运行的程序。
+
+例如：
+- 执行 nginx，就会产生 Nginx 进程。
+- 执行 ssh，就会产生 SSH 相关进程。
+- 执行 python3 test.py，就会产生 Python 进程。
+程序和进程有什么区别？
+概念	含义
+程序	硬盘上的可执行文件
+进程	程序运行后产生的实例
+PID	进程的唯一编号
+PPID	父进程的 PID
+UID	进程所属用户 ID
+
+例如：
+python3 test.py
+
+
+运行后，系统可能产生：
+PID     USER     COMMAND
+1234    root     python3 test.py
+
+
+这里：
+- PID：1234，进程编号。
+- USER：root，运行用户。
+- COMMAND：正在执行的程序。
+1.2 查看系统进程
+命令一：ps
+ps aux
+
+
+查看当前系统所有用户的进程。
+
+输出示例：
+USER   PID  %CPU  %MEM  COMMAND
+root     1   0.0   0.1   /sbin/init
+root   500   0.0   0.2   /usr/sbin/sshd
+root   800   0.0   0.3   /usr/sbin/cron
+
+
+常见参数：
+参数	含义
+a	显示其他用户的进程
+u	以用户友好的格式显示
+x	显示没有控制终端的进程
+
+命令二：top
+top
+
+
+实时查看系统进程。
+
+
+
+
+
+
+
+
+howtoforge.com
+
+
+主要关注：
+- PID：进程编号。
+- USER：运行用户。
+- %CPU：CPU 使用率。
+- %MEM：内存使用率。
+- COMMAND：进程名称。
+退出：
+按 q
+
+
+命令三：pstree
+pstree -p
+
+
+以树状结构查看进程之间的父子关系。
+
+例如：
+systemd(1)
+ ├─sshd(500)
+ │  └─sshd(1200)
+ │     └─bash(1201)
+ ├─cron(600)
+ └─nginx(800)
+    ├─nginx(801)
+    └─nginx(802)
+
+
+这里可以看到：
+- systemd 是系统初始化进程。
+- sshd 是 SSH 服务进程。
+- bash 是 SSH 登录后启动的 Shell。
+- nginx 有多个工作进程。
+安全意义：
+
+如果发现某个不认识的进程，需要进一步检查它的父进程、运行用户和可执行文件路径。
+1.3 根据 PID 查询进程
+ps -p 500 -f
+
+
+查看 PID 为 500 的进程详细信息。
+
+也可以查看：
+ls -l /proc/500/exe
+
+
+查看这个进程对应的可执行文件。
+ls -l /proc/500/cwd
+
+
+查看进程当前工作目录。
+cat /proc/500/cmdline
+
+
+查看进程启动时使用的命令行参数。
+
+注意：这里的 /proc/500 是示例，实际操作需要替换成真实 PID。
+
+二、Linux 进程管理
+2.1 结束进程：kill
+例如：
+kill 1234
+
+
+向 PID 为 1234 的进程发送 SIGTERM 信号。
+
+SIGTERM 是请求进程正常退出。
+
+如果进程不响应，可以使用：
+kill -9 1234
+
+
+这里的 -9 表示 SIGKILL，强制结束进程。
+
+常见信号：
+信号	编号	作用
+SIGHUP	1	挂断信号
+SIGINT	2	中断进程
+SIGKILL	9	强制结束
+SIGTERM	15	请求正常结束
+SIGSTOP	19	暂停进程
+SIGCONT	18	恢复进程
+
+注意：
+
+不要习惯性使用 kill -9，因为它不会给进程清理资源的机会。
+2.2 根据进程名称结束
+pkill nginx
+
+
+结束名称匹配 nginx 的进程。
+
+也可以：
+killall nginx
+
+
+注意：这两个命令可能影响多个匹配的进程，使用前要确认目标。
+2.3 后台运行进程
+例如：
+sleep 300 &
+
+
+& 表示将任务放到后台运行。
+
+查看当前 Shell 的后台任务：
+jobs
+
+
+查看后台任务对应的 PID：
+echo $!
+
+
+这里的 $! 表示最近一个后台任务的 PID。
+
+三、Linux 系统服务安全
+3.1 什么是系统服务？
+系统服务（Service）是 Linux 中用于提供特定功能的后台程序。
+
+例如：
+服务	功能
+ssh	远程登录
+nginx	Web 服务
+apache2	Web 服务
+mysql	数据库
+cron	定时任务
+docker	容器管理
+
+服务通常在后台运行，不需要用户一直打开终端。
+3.2 查看系统服务
+现代 Linux 通常使用 systemd 管理服务。
+
+查看所有服务：
+systemctl list-units --type=service
+
+
+查看正在运行的服务：
+systemctl list-units --type=service --state=running
+
+
+查看 SSH 服务：
+systemctl status ssh
+
+
+Ubuntu 上通常叫 ssh，Kali 也通常使用 ssh。
+
+如果是 Rocky Linux，通常叫：
+systemctl status sshd
+
+
+3.3 启动、停止和重启服务
+以 SSH 服务为例：
+
+启动：
+systemctl start ssh
+
+
+停止：
+systemctl stop ssh
+
+
+重启：
+systemctl restart ssh
+
+
+重新加载配置：
+systemctl reload ssh
+
+
+查看服务状态：
+systemctl status ssh
+
+
+3.4 设置服务开机启动
+设置 SSH 开机启动：
+systemctl enable ssh
+
+
+取消开机启动：
+systemctl disable ssh
+
+
+查看是否设置了开机启动：
+systemctl is-enabled ssh
+
+
+注意区分：
+- start：现在启动服务。
+- enable：设置开机自动启动。
+- stop：现在停止服务。
+- disable：取消开机自动启动。
+例如：
+systemctl stop ssh
+systemctl enable ssh
+
+
+这意味着当前 SSH 服务停止了，但是下次开机仍然会自动启动。
+
+四、Linux 监听端口安全
+这是本节课最重要的知识之一。
+4.1 什么是监听端口？
+假设你的 Ubuntu 靶机 IP 是：
+192.168.79.21
+
+
+上面运行了 SSH 服务。
+
+SSH 默认监听：
+TCP 22
+
+
+当其他机器访问：
+192.168.79.21:22
+
+
+Linux 上的 SSH 服务就可以接收连接请求。
+
+这里：
+- IP 地址：定位哪台机器。
+- 端口号：定位机器上的哪个网络服务。
+- 监听：服务正在等待客户端连接。
+例如：
+Ubuntu 靶机：192.168.79.21
+TCP 22
+LISTEN
+
+SSH 远程登录服务
+TCP 80
+LISTEN
+
+Nginx / Apache Web 服务
+TCP 3306
+LISTEN
+
+MySQL 数据库服务
+以上是示意配置，不代表你的靶机当前实际开放了这些端口。
+
+4.2 查看监听端口：ss
+推荐使用：
+ss -tulnp
+
+
+参数解释：
+参数	含义
+-t	TCP
+-u	UDP
+-l	只显示监听状态
+-n	使用数字显示地址和端口
+-p	显示关联进程
+
+示例：
+Netid  State   Local Address:Port   Process
+tcp    LISTEN  0.0.0.0:22            sshd
+tcp    LISTEN  0.0.0.0:80            nginx
+tcp    LISTEN  127.0.0.1:3306        mysqld
+
+
+重点理解：
+
+0.0.0.0 和 127.0.0.1 有什么区别？
+- 0.0.0.0:22：表示监听所有 IPv4 网络接口。
+- 127.0.0.1:3306：表示只监听本机回环地址。
+所以：
+
+如果 MySQL 只监听 127.0.0.1，其他机器通常无法直接通过网络连接它。
+
+如果监听 0.0.0.0，则所有 IPv4 网络接口都可能接受连接，但是否真正能访问还取决于防火墙和网络策略。
+4.3 使用 netstat 查看端口
+旧系统中也经常使用：
+netstat -tulnp
+
+
+如果提示命令不存在：
+
+Ubuntu / Kali：
+sudo apt install net-tools -y
+
+
+Rocky Linux：
+sudo dnf install net-tools -y
+
+
+4.4 查看某个端口被哪个进程占用
+例如：
+sudo lsof -i :22
+
+
+查看 TCP 22 端口相关进程。
+
+也可以：
+sudo fuser -v 22/tcp
+
+
+查看占用 TCP 22 端口的进程。
+4.5 端口安全检查
+假设你在靶机上发现：
+tcp LISTEN 0.0.0.0:4444
+
+
+4444 端口正在监听。
+
+是不是一定有问题？
+
+不一定。
+
+因为端口号本身不能证明程序是否恶意。
+
+正确排查方式：
+sudo ss -tulnp
+
+
+找到对应 PID 后：
+ps -fp 1234
+
+
+继续检查程序路径：
+ls -l /proc/1234/exe
+
+
+查看启动参数：
+cat /proc/1234/cmdline
+
+
+这样就能逐步确认这个监听端口究竟属于什么程序。
+
+五、Linux 开机启动项安全
+这是网络安全中非常重要的一个知识点。
+
+为什么？
+
+因为攻击者如果成功入侵 Linux，通常不希望每次服务器重启后都失去控制。
+
+因此可能会尝试设置持久化机制，让恶意程序在系统启动时自动运行。
+5.1 systemd 开机启动服务
+查看所有设置为开机启动的服务：
+systemctl list-unit-files --type=service --state=enabled
+
+
+例如：
+UNIT FILE          STATE
+ssh.service        enabled
+cron.service       enabled
+nginx.service      enabled
+
+
+查看某个服务的启动配置：
+systemctl cat ssh
+
+
+可以看到服务对应的 unit 文件内容。
+
+常见 systemd 服务目录：
+目录	作用
+/etc/systemd/system/	管理员自定义服务
+/usr/lib/systemd/system/	系统或软件包提供的服务
+/lib/systemd/system/	部分 Debian/Ubuntu 系统的服务文件
+
+安全检查时，如果发现 /etc/systemd/system/ 下有陌生服务文件，需要进一步调查。
+5.2 rc.local 启动项
+部分 Linux 系统支持通过 rc.local 执行开机命令。
+
+查看：
+cat /etc/rc.local
+
+
+例如里面存在：
+#!/bin/bash
+
+/usr/bin/python3 /tmp/test.py &
+
+
+这意味着系统启动时可能执行 /tmp/test.py。
+
+如果这是未知脚本，就需要检查其来源和内容。
+
+注意：并非所有现代 Linux 系统默认启用 rc.local。
+5.3 cron 定时任务
+cron 不仅可以执行正常的定时任务，也可能被滥用于恶意程序持久化。
+
+查看当前用户的定时任务：
+crontab -l
+
+
+查看 root 用户的定时任务：
+sudo crontab -l
+
+
+查看系统级定时任务：
+ls -la /etc/cron.d/
+ls -la /etc/cron.hourly/
+ls -la /etc/cron.daily/
+
+
+例如：
+* * * * * /usr/bin/python3 /tmp/test.py
+
+
+这表示每分钟执行一次 Python 脚本。
+
+如果攻击者将恶意脚本放到定时任务中，即使进程被结束，也可能在下一次任务触发时重新运行。
+5.4 用户登录启动项
+查看当前用户的 Shell 启动配置：
+cat ~/.bashrc
+
+
+cat ~/.profile
+
+
+例如：
+echo "Welcome Linux"
+
+
+这是正常的登录提示。
+
+但如果发现陌生的下载、执行命令，就需要进一步排查。
+
+六、网络安全实战：排查 Linux 可疑进程
+现在我们把前面的知识串联起来。
+
+假设你登录 Ubuntu 靶机后，发现一个不认识的网络监听端口：
+TCP 4444
+
+
+我们要进行完整排查。
+6.1 第一步：查看监听端口
+sudo ss -tulnp
+
+
+假设发现：
+tcp LISTEN 0.0.0.0:4444 users:(("python3",pid=2345,fd=3))
+
+
+说明：
+- 4444 端口正在监听。
+- 关联程序是 python3。
+- PID 是 2345。
+6.2 第二步：查看进程信息
+ps -fp 2345
+
+
+假设输出：
+UID    PID   PPID  CMD
+root   2345  1200  python3 /tmp/server.py
+
+
+发现：
+- 运行用户是 root。
+- 父进程 PID 是 1200。
+- 执行文件是 /tmp/server.py。
+6.3 第三步：查看脚本内容
+cat /tmp/server.py
+
+
+检查是否存在可疑网络通信、远程命令执行等行为。
+6.4 第四步：查看父进程
+ps -fp 1200
+
+
+确认这个 Python 程序是由哪个进程启动的。
+6.5 第五步：检查持久化启动项
+systemctl list-unit-files --type=service --state=enabled
+
+
+sudo crontab -l
+
+
+cat /etc/rc.local
+
+
+如果发现对应的未知启动配置，就需要进一步确认是否与该进程有关。
+Linux 可疑进程排查流程
+① 发现异常监听端口
+
+② 确认关联 PID 和进程名称
+
+③ 检查运行用户、路径和启动参数
+
+④ 检查父进程和程序内容
+
+⑤ 检查 systemd、cron、rc.local 等持久化位置
+
+注意： 发现可疑进程不代表一定是木马。实际应结合文件哈希、软件包归属、日志、网络连接和启动来源判断。不要直接删除系统服务或结束关键进程。
+
+七、常用命令总结
+命令	作用
+ps aux	查看所有进程
+top	实时查看进程
+pstree -p	查看进程树
+ps -fp PID	查看指定进程
+kill PID	请求结束进程
+kill -9 PID	强制结束进程
+systemctl status ssh	查看服务状态
+systemctl start ssh	启动服务
+systemctl enable ssh	设置开机启动
+systemctl disable ssh	取消开机启动
+ss -tulnp	查看监听端口
+lsof -i :22	查看端口关联进程
+systemctl cat ssh	查看服务配置
+crontab -l	查看定时任务
+systemctl list-unit-files --state=enabled	查看开机启动服务
+
+
+八、本节课实战练习
+建议直接在你之前搭建的 Kali 和 Ubuntu 16.04 靶机中操作。
+
+练习一：进程查看
+
+在 Kali 中执行：
+ps aux
+
+
+top
+
+
+pstree -p
+
+
+回答：
+1. PID 是什么意思？
+2. PPID 是什么意思？
+3. 如何查看指定 PID 的详细信息？
+练习二：服务管理
+
+在 Ubuntu 靶机中执行：
+systemctl status ssh
+
+
+systemctl is-enabled ssh
+
+
+回答：
+1. SSH 当前是否正在运行？
+2. SSH 是否设置了开机启动？
+3. start 和 enable 有什么区别？
+练习三：监听端口检查
+
+在 Ubuntu 靶机中执行：
+sudo ss -tulnp
+
+
+回答：
+1. SSH 默认监听哪个端口？
+2. 0.0.0.0 和 127.0.0.1 有什么区别？
+3. 如何找到某个端口对应的 PID？
+练习四：启动项检查
+
+执行：
+systemctl list-unit-files --type=service --state=enabled
+
+
+crontab -l
+
+
+sudo crontab -l
+
+
+回答：
+1. systemd 的开机启动服务存放在哪里？
+2. cron 有什么作用？
+3. 攻击者为什么可能利用 cron 实现持久化？
+
+九、本节课练习题
+第9课知识测验
+7/7 已答
+
+1. Linux 中查看所有进程通常使用哪个命令？
+
+A. systemctl
+
+B. ps aux
+
+C. ss -tulnp
+
+D. crontab -l
+
+回答正确
+
+ps aux 用于查看系统进程。
+
+
+
+2. 哪个信号可以强制结束进程？
+
+A. SIGTERM
+
+B. SIGHUP
+
+C. SIGKILL
+
+D. SIGCONT
+
+回答错误，正确答案：C
+
+SIGKILL（9）会强制终止进程。
+
+
+
+3. systemctl enable ssh 的作用是什么？
+
+A. 立即停止 SSH
+
+B. 设置 SSH 开机启动
+
+C. 删除 SSH 服务
+
+D. 查看 SSH 端口
+
+回答正确
+
+enable 设置开机自动启动，不等于立即启动。
+
+
+
+4. 查看 Linux TCP 和 UDP 监听端口使用哪个命令？
+
+A. ps aux
+
+B. pstree
+
+C. ss -tulnp
+
+D. whoami
+
+回答正确
+
+ss -tulnp 可以查看 TCP/UDP 监听端口及关联进程。
+
+
+
+5. 127.0.0.1:3306 通常意味着什么？
+
+A. 监听所有网卡
+
+B. 只监听本机回环地址
+
+C. 关闭了 3306 端口
+
+D. 监听 UDP 3306
+
+回答正确
+
+127.0.0.1 是本机回环地址。
+
+
+
+6. Linux 中哪个机制可能被攻击者用于恶意程序持久化？
+
+A. cron 定时任务
+
+B. ls 命令
+
+C. pwd 命令
+
+D. cat 命令
+
+回答正确
+
+cron 可以周期性执行脚本，可能被滥用于持久化。
+
+
+
+7. 发现未知监听端口后，首先应该做什么？
+
+A. 立即删除系统文件
+
+B. 直接关闭所有网络
+
+C. 确认关联进程和 PID
+
+D. 重装系统
+
+回答正确
+
+先确定端口对应的进程，再检查来源和行为。
+
+
+6 / 7 分
+重新答题
+
+十、第9课学习总结
+本节课你需要真正掌握四个核心方向：
+1. 进程安全： 知道系统中运行着什么程序，谁启动了它。
+2. 服务安全： 知道哪些后台服务正在运行，哪些服务设置了开机启动。
+3. 端口安全： 知道服务器开放了哪些端口，以及端口对应哪个程序。
+4. 持久化安全： 知道攻击者可能通过 systemd、cron、rc.local 等机制维持恶意程序运行。
+这四个方向是 Linux 主机安全审计和后续 Linux 提权、持久化攻击检测的重要基础。
+下一课预告
+第10课
+Linux 日志分析与入侵痕迹排查
+核心知识点：
+- /var/log 日志目录
+- auth.log / secure 登录日志
+- SSH 暴力破解痕迹分析
+- last、lastb、w、who
+- journalctl 日志查询
+- 分析攻击者登录时间、IP 和行为
+实战目标： 在 Ubuntu 靶机上模拟 SSH 登录失败，然后在 Kali 和 Ubuntu 中分析登录日志，判断是否存在暴力破解行为。

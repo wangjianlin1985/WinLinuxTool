@@ -1,0 +1,1071 @@
+第5课：Hive 数据仓库部署
+大数据平台核心课程
+ 实战部署
+
+
+本课我们开始学习 Hadoop 生态中非常重要的数据仓库组件：Apache Hive。
+
+前面四课，我们已经完成了大数据平台的基础建设：
+课程	学习内容	核心组件
+第1课	大数据平台架构与环境准备	Hadoop 生态
+第2课	Hadoop 分布式集群部署	HDFS
+第3课	Hadoop 集群资源管理	YARN
+第4课	分布式计算	MapReduce
+第5课	数据仓库部署	Hive、Metastore、MySQL
+
+本课的目标是：让你能够在已经部署好的三台 Linux 服务器上安装 Hive，使用 MySQL 保存元数据，并通过 Hive SQL 操作 HDFS 中的数据。
+一、Hive 是什么？为什么需要 Hive？
+先理解一个问题：
+
+我们已经有了 Hadoop，能够通过 HDFS 保存数据，通过 MapReduce 分布式计算数据，为什么还需要 Hive？
+
+假设一家电商公司每天产生大量订单：
+订单编号    用户编号    商品名称    金额
+10001       U001       手机        3999
+10002       U002       电脑        5999
+10003       U001       耳机         299
+10004       U003       手机        3999
+
+
+现在公司需要统计：
+1. 每天的订单总金额。
+2. 每个用户的消费金额。
+3. 每种商品的销售数量。
+4. 哪些商品销售额最高。
+如果直接使用 MapReduce，需要编写 Java 程序，实现数据读取、处理、分组、统计等逻辑。
+
+但是，如果使用 Hive，可以直接编写类似 MySQL 的 SQL：
+SELECT
+    product_name,
+    SUM(amount) AS total_amount
+FROM orders
+GROUP BY product_name;
+
+
+Hive 会负责将 SQL 转换为底层执行任务。
+Hive 在 Hadoop 生态中的位置
+用户 / 数据分析人员
+
+使用 SQL 查询数据
+
+
+Apache Hive
+
+SQL 解析、语义分析、查询优化、生成执行计划
+
+
+Metastore
+
+管理数据库、表结构、分区等元数据
+
+
+MySQL
+
+保存 Metastore 元数据
+
+
+
+
+Hadoop YARN / MapReduce
+
+调度和执行查询计算任务
+
+
+HDFS
+
+实际保存订单、日志、业务数据
+
+
+这里需要记住：
+- HDFS：保存数据。
+- YARN：管理计算资源。
+- MapReduce：执行分布式计算。
+- Hive：提供 SQL 数据仓库能力。
+- Metastore：管理 Hive 的元数据。
+- MySQL：持久化保存 Metastore 元数据。
+注意：Hive 本身不是数据库，它是建立在 Hadoop 之上的数据仓库工具。
+二、本课集群部署架构
+我们继续沿用前面确定的三台 Rocky Linux 9.8 服务器，不重新部署 Hadoop。
+Hive 集群部署规划
+master
+Hive 主节点
+
+192.168.79.10
+- NameNode
+- ResourceManager
+- MySQL Server
+- Hive Metastore
+- HiveServer2
+- Beeline / Hive Client
+
+
+
+worker1
+
+192.168.79.11
+- DataNode
+- NodeManager
+
+
+worker2
+
+192.168.79.12
+- DataNode
+- NodeManager
+- SecondaryNameNode
+
+
+
+Hive 的服务端组件集中部署在 master，计算任务交由 Hadoop YARN 调度到 worker 节点。
+
+本课软件版本规划
+目前我们的 Hadoop 学习环境采用：
+软件	版本
+操作系统	Rocky Linux 9.8
+Hadoop	3.4.2
+Java	OpenJDK 11
+Hive	4.0.1（本课兼容性实验版本）
+MySQL	8.0 系列
+Metastore	Hive 内置 Metastore
+
+这里特别说明版本兼容性：
+
+Apache Hive 目前已经发布 4.2.1，但 Hive 4.2.x 要求 JDK 21；Hive 4.1.x 要求 JDK 17。为了不贸然升级前面已经运行的 Hadoop 集群，本课先采用 Hive 4.0.1 进行教学实验。Hive 官方列出的 4.0.1 Java 基线是 Java 8，官方测试组合为 Hadoop 3.3.6，因此与我们 Hadoop 3.4.2、Java 11 的组合不能直接视为官方认证组合，需要实际启动验证。
+hive.apache.org+2
+
+三、理解 Hive 的三个核心组件
+在正式安装之前，需要把三个概念搞清楚。
+1. Hive Metastore
+Metastore 是 Hive 的元数据管理服务。
+
+什么叫元数据？
+
+假设我们创建一个 Hive 表：
+CREATE TABLE student (
+    id INT,
+    name STRING,
+    age INT
+);
+
+
+Hive 必须知道：
+- 数据库叫什么？
+- 表叫什么？
+- 有哪些字段？
+- 每个字段是什么数据类型？
+- 数据实际存储在 HDFS 的哪个目录？
+- 使用什么文件格式？
+- 是否存在分区？
+这些信息就是元数据。
+
+例如：
+Hive 表的元数据示例
+属性	内容
+数据库	school
+表名	student
+字段	id、name、age
+数据类型	INT、STRING、INT
+存储格式	TEXTFILE
+HDFS 路径	/user/hive/warehouse/school.db/student
+
+
+注意：Metastore 管理的是表结构、存储位置等信息，不负责保存 student 表中的实际学生记录。
+2. MySQL
+Hive 默认可以使用 Derby 保存元数据。
+
+但是 Derby 有一个问题：嵌入式模式不适合多个客户端同时访问。
+
+企业环境通常使用 MySQL、PostgreSQL 等关系型数据库作为 Metastore 的后端。
+
+本课使用 MySQL。
+
+关系如下：
+Hive
+  |
+  v
+Metastore 服务
+  |
+  v
+MySQL 数据库
+  |
+  +-- DBS
+  +-- TBLS
+  +-- COLUMNS_V2
+  +-- PARTITIONS
+  +-- SDS
+
+
+这些表是 Hive 自动创建和维护的，不需要我们手动建表。
+3. HiveServer2
+HiveServer2 是 Hive 提供的 SQL 服务端。
+
+它允许外部客户端通过 JDBC、ODBC 等方式连接 Hive。
+
+例如：
+Beeline
+   |
+   | JDBC
+   v
+HiveServer2
+   |
+   v
+Metastore
+   |
+   v
+HDFS + YARN
+
+
+以后企业中 Java 程序、BI 工具、数据分析工具都可以通过 HiveServer2 访问 Hive。
+
+本课先使用 Beeline 连接。
+
+四、部署前检查 Hadoop 集群
+首先在 master 上执行。
+hostname
+
+
+检查 Java：
+java -version
+
+
+检查 Hadoop：
+hadoop version
+
+
+检查 HDFS：
+hdfs dfsadmin -report
+
+
+检查 YARN：
+yarn node -list
+
+
+预期：
+Total Nodes:2
+
+worker1 RUNNING
+worker2 RUNNING
+
+
+检查 HDFS 根目录：
+hdfs dfs -ls /
+
+
+如果 HDFS 和 YARN 没有正常运行，先解决前面课程遗留问题，不要急着安装 Hive。
+五、安装 MySQL 数据库
+操作节点：master
+这里我们把 MySQL 安装在 master，专门保存 Hive 元数据。
+1. 安装 MySQL 8.0
+Rocky Linux 默认仓库不一定提供 Oracle MySQL Server，因此使用 MySQL 官方 Yum Repository。
+
+先下载并安装对应 EL9 的 MySQL 官方仓库 RPM，然后执行：
+dnf clean all
+dnf makecache
+
+
+安装 MySQL：
+dnf install -y mysql-community-server
+
+
+启动服务：
+systemctl enable --now mysqld
+
+
+查看状态：
+systemctl status mysqld
+
+
+查看初始 root 密码：
+grep 'temporary password' /var/log/mysqld.log
+
+
+登录：
+mysql -uroot -p
+
+
+修改 root 密码：
+ALTER USER 'root'@'localhost'
+IDENTIFIED BY 'Root@123456';
+
+
+这里的密码只是实验示例，实际使用时请设置自己的强密码。
+2. 创建 Hive 元数据库
+登录 MySQL：
+mysql -uroot -p
+
+
+创建数据库：
+CREATE DATABASE metastore
+DEFAULT CHARACTER SET utf8mb4
+COLLATE utf8mb4_general_ci;
+
+
+创建 Hive 专用账户：
+CREATE USER 'hive'@'master'
+IDENTIFIED BY 'Hive@123456';
+
+
+授权：
+GRANT ALL PRIVILEGES ON metastore.*
+TO 'hive'@'master';
+
+
+如果 Hive 服务端和 MySQL 都运行在 master，也可以使用 localhost 账户，后续 JDBC 地址相应改为 localhost。
+
+检查：
+SHOW DATABASES;
+
+
+SELECT user, host FROM mysql.user;
+
+
+退出：
+EXIT;
+
+
+3. 测试 Hive 用户连接
+mysql -uhive -p -h master metastore
+
+
+能够正常登录，说明数据库和专用账户配置成功。
+
+退出：
+EXIT;
+
+
+
+六、安装 Apache Hive
+操作节点：master
+1. 下载 Hive
+进入软件安装目录：
+cd /opt
+
+
+下载 Hive 4.0.1：
+wget https://archive.apache.org/dist/hive/hive-4.0.1/apache-hive-4.0.1-bin.tar.gz
+
+
+解压：
+tar -zxvf apache-hive-4.0.1-bin.tar.gz
+
+
+创建软链接：
+ln -s /opt/apache-hive-4.0.1-bin /opt/hive
+
+
+检查：
+ls -l /opt/hive
+
+
+最终目录：
+/opt/
+├── hadoop
+├── apache-hive-4.0.1-bin/
+├── hive -> apache-hive-4.0.1-bin
+
+
+这里继续使用前面 Hadoop 课程中的 /opt/hadoop 安装路径。
+2. 配置环境变量
+编辑：
+vi /etc/profile
+
+
+追加：
+# Hive
+export HIVE_HOME=/opt/hive
+export PATH=$PATH:$HIVE_HOME/bin
+
+
+生效：
+source /etc/profile
+
+
+检查：
+echo $HIVE_HOME
+
+
+hive --version
+
+
+预期显示：
+Hive 4.0.1
+
+
+3. 配置 hive-env.sh
+进入配置目录：
+cd $HIVE_HOME/conf
+
+
+复制模板：
+cp hive-env.sh.template hive-env.sh
+
+
+编辑：
+vi hive-env.sh
+
+
+添加：
+export HADOOP_HOME=/opt/hadoop
+export HIVE_HOME=/opt/hive
+export JAVA_HOME=/usr/lib/jvm/java-11-openjdk
+
+
+注意：最后一行必须替换成你机器上实际的 JAVA_HOME。
+
+可以通过下面的命令检查：
+readlink -f $(which java)
+
+
+
+七、配置 Hive 与 MySQL 的连接
+这是本课最重要的配置之一。
+1. 准备 MySQL JDBC 驱动
+Hive 需要通过 JDBC 驱动连接 MySQL。
+
+下载 MySQL Connector/J 8.0.33：
+cd /opt
+wget https://dev.mysql.com/get/Downloads/Connector-J/mysql-connector-j-8.0.33.tar.gz
+
+
+解压：
+tar -zxvf mysql-connector-j-8.0.33.tar.gz
+
+
+复制驱动：
+cp /opt/mysql-connector-j-8.0.33/mysql-connector-j-8.0.33.jar \
+$HIVE_HOME/lib/
+
+
+检查：
+ls $HIVE_HOME/lib/mysql-connector*
+
+
+2. 配置 hive-site.xml
+进入配置目录：
+cd $HIVE_HOME/conf
+
+
+创建配置文件：
+vi hive-site.xml
+
+
+写入：
+<?xml version="1.0" encoding="UTF-8"?>
+
+<configuration>
+
+    <!-- MySQL 元数据库连接地址 -->
+    <property>
+        <name>javax.jdo.option.ConnectionURL</name>
+        <value>jdbc:mysql://master:3306/metastore?useSSL=false&amp;allowPublicKeyRetrieval=true&amp;serverTimezone=Asia/Shanghai</value>
+    </property>
+
+    <!-- MySQL 驱动 -->
+    <property>
+        <name>javax.jdo.option.ConnectionDriverName</name>
+        <value>com.mysql.cj.jdbc.Driver</value>
+    </property>
+
+    <!-- MySQL 用户名 -->
+    <property>
+        <name>javax.jdo.option.ConnectionUserName</name>
+        <value>hive</value>
+    </property>
+
+    <!-- MySQL 密码 -->
+    <property>
+        <name>javax.jdo.option.ConnectionPassword</name>
+        <value>Hive@123456</value>
+    </property>
+
+    <!-- Hive 数据仓库在 HDFS 中的位置 -->
+    <property>
+        <name>hive.metastore.warehouse.dir</name>
+        <value>/user/hive/warehouse</value>
+    </property>
+
+    <!-- Metastore 服务地址 -->
+    <property>
+        <name>hive.metastore.uris</name>
+        <value>thrift://master:9083</value>
+    </property>
+
+    <!-- 使用 MapReduce 作为执行引擎 -->
+    <property>
+        <name>hive.execution.engine</name>
+        <value>mr</value>
+    </property>
+
+    <!-- HiveServer2 监听地址 -->
+    <property>
+        <name>hive.server2.thrift.bind.host</name>
+        <value>master</value>
+    </property>
+
+    <!-- HiveServer2 监听端口 -->
+    <property>
+        <name>hive.server2.thrift.port</name>
+        <value>10000</value>
+    </property>
+
+    <!-- 关闭本地测试模式自动切换 -->
+    <property>
+        <name>hive.exec.mode.local.auto</name>
+        <value>false</value>
+    </property>
+
+</configuration>
+
+
+注意：
+1. XML 中的 & 必须写成 &amp;。
+2. MySQL 密码必须与实际创建的用户密码一致。
+3. master 必须能够通过 /etc/hosts 解析到 192.168.79.10。
+4. 本课使用 MapReduce 执行 SQL，后面还会学习 Tez 执行引擎。
+Hive 官方安装文档也要求将对应的 JDBC 驱动放入 Hive 的 lib 目录，并配置 Metastore 数据库连接。
+hive.apache.org+1
+
+八、配置 Hadoop HDFS 存储目录
+Hive 的实际数据需要存储在 HDFS 中。
+
+因此，需要提前创建 Hive 数据仓库目录。
+
+在 master 执行：
+hdfs dfs -mkdir -p /tmp
+
+
+创建 Hive 仓库：
+hdfs dfs -mkdir -p /user/hive/warehouse
+
+
+设置权限：
+hdfs dfs -chmod 1777 /tmp
+
+
+hdfs dfs -chmod 775 /user/hive/warehouse
+
+
+检查：
+hdfs dfs -ls /user/hive
+
+
+预期：
+/user/hive/warehouse
+
+
+这里有一个重要概念：
+
+Hive 数据仓库目录不是 Linux 本地目录，而是 HDFS 分布式文件系统中的目录。
+
+例如：
+/user/hive/warehouse/school.db/student
+
+
+这个路径实际存在于 HDFS，而不是 master 的 /user/hive/warehouse 本地磁盘。
+
+注意：正式环境应将 warehouse 目录设置为运行 Hive 服务的专用操作系统用户所有，并按用户、用户组进行授权。本课的权限配置适用于实验环境，若 Hive 使用非 root 用户运行，还需要调整目录属主和 HDFS 权限。
+九、初始化 Hive Metastore 数据库
+关键步骤
+前面我们已经创建了 MySQL 数据库 metastore。
+
+但是里面还没有 Hive 所需要的数据表。
+
+现在使用 Hive 自带的工具初始化。
+
+执行：
+schematool -dbType mysql -initSchema --verbose
+
+
+这个命令非常重要。
+
+它会：
+1. 连接 MySQL。
+2. 检查数据库连接。
+3. 创建 Hive Metastore 所需的数据表。
+4. 写入 Metastore Schema 版本信息。
+成功时可以看到类似：
+Starting metastore schema initialization
+Initialization script completed
+schemaTool completed
+
+
+检查 Schema 版本：
+schematool -dbType mysql -info
+
+
+然后进入 MySQL：
+mysql -uhive -p -h master metastore
+
+
+查看数据表：
+SHOW TABLES;
+
+
+你会看到大量 Hive 元数据表，例如：
++-----------------------+
+| Tables_in_metastore   |
++-----------------------+
+| DBS                   |
+| TBLS                  |
+| COLUMNS_V2            |
+| PARTITIONS            |
+| SDS                   |
+| SERDES                |
+| VERSION               |
++-----------------------+
+
+
+这些表由 Hive 自动创建。
+
+这就意味着 MySQL 已经成为 Hive 的元数据存储中心。
+
+注意：-initSchema 是首次初始化使用的命令，不要每次启动 Hive 都执行。已有数据库不要随意重复初始化或删除，升级 Hive 时也需要使用对应版本的 Schema 升级流程。
+十、启动 Hive 服务
+现在进入真正的服务启动环节。
+
+本课需要启动两个主要服务：
+- Hive Metastore：9083 端口。
+- HiveServer2：10000 端口。
+1. 启动 Metastore
+在 master 执行：
+mkdir -p $HIVE_HOME/logs
+
+
+启动：
+nohup hive --service metastore \
+> $HIVE_HOME/logs/metastore.log 2>&1 &
+
+
+检查进程：
+jps
+
+
+预期能看到：
+RunJar
+
+
+检查端口：
+ss -lntp | grep 9083
+
+
+查看日志：
+tail -f $HIVE_HOME/logs/metastore.log
+
+
+2. 启动 HiveServer2
+再执行：
+nohup hive --service hiveserver2 \
+> $HIVE_HOME/logs/hiveserver2.log 2>&1 &
+
+
+检查：
+jps
+
+
+检查端口：
+ss -lntp | grep -E '9083|10000'
+
+
+预期：
+LISTEN 0  ... 0.0.0.0:9083
+LISTEN 0  ... 0.0.0.0:10000
+
+
+端口含义：
+端口	服务	用途
+3306	MySQL	保存元数据
+9083	Metastore	元数据服务
+10000	HiveServer2	SQL 客户端连接
+
+3. 使用 Beeline 连接 Hive
+Beeline 是 Hive 提供的 SQL 命令行客户端。
+
+执行：
+beeline -u jdbc:hive2://master:10000/default
+
+
+如果进入：
+Connected to: Apache Hive
+Driver: Hive JDBC
+Beeline version 4.0.1
+
+
+就表示连接成功。
+
+现在输入：
+SHOW DATABASES;
+
+
+预期：
+default
+
+
+恭喜，Hive 服务已经可以使用了。
+
+十一、Hive SQL 实战操作
+接下来开始学习 Hive SQL。
+
+这部分非常重要，因为 Hive 的核心价值就是让我们通过 SQL 操作 HDFS 中的大量数据。
+1. 创建数据库
+进入 Beeline：
+CREATE DATABASE school;
+
+
+查看：
+SHOW DATABASES;
+
+
+切换数据库：
+USE school;
+
+
+2. 创建数据表
+创建学生信息表：
+CREATE TABLE student (
+    id INT,
+    name STRING,
+    age INT,
+    score DOUBLE
+)
+ROW FORMAT DELIMITED
+FIELDS TERMINATED BY ','
+STORED AS TEXTFILE;
+
+
+查看表：
+SHOW TABLES;
+
+
+查看表结构：
+DESC student;
+
+
+3. 创建测试数据文件
+退出 Beeline：
+!quit
+
+
+在 master 创建文件：
+mkdir -p /opt/hive-test
+
+
+vi /opt/hive-test/student.txt
+
+
+写入：
+1,张三,20,88.5
+2,李四,21,92.0
+3,王五,19,76.5
+4,赵六,22,95.0
+5,钱七,20,85.5
+6,孙八,23,90.0
+
+
+上传到 HDFS：
+hdfs dfs -mkdir -p /data/hive
+
+
+hdfs dfs -put /opt/hive-test/student.txt /data/hive/
+
+
+查看：
+hdfs dfs -cat /data/hive/student.txt
+
+
+4. 将数据加载到 Hive 表
+重新进入：
+beeline -u jdbc:hive2://master:10000/default
+
+
+切换数据库：
+USE school;
+
+
+加载数据：
+LOAD DATA INPATH '/data/hive/student.txt'
+INTO TABLE student;
+
+
+查询：
+SELECT * FROM student;
+
+
+预期：
+id	name	age	score
+1	张三	20	88.5
+2	李四	21	92.0
+3	王五	19	76.5
+4	赵六	22	95.0
+5	钱七	20	85.5
+6	孙八	23	90.0
+
+注意：LOAD DATA INPATH 使用的是 HDFS 路径，普通加载会将源文件移动到表对应的存储目录，不是简单地创建一份 MySQL 数据。
+5. Hive SQL 常用查询
+查询所有学生：
+SELECT * FROM student;
+
+
+查询成绩大于 90 的学生：
+SELECT *
+FROM student
+WHERE score > 90;
+
+
+查询平均成绩：
+SELECT AVG(score) AS avg_score
+FROM student;
+
+
+统计学生人数：
+SELECT COUNT(*) FROM student;
+
+
+按年龄分组统计人数：
+SELECT
+    age,
+    COUNT(*) AS total
+FROM student
+GROUP BY age;
+
+
+按照成绩降序排列：
+SELECT *
+FROM student
+ORDER BY score DESC;
+
+
+查询最高成绩：
+SELECT MAX(score) FROM student;
+
+
+这些 SQL 与 MySQL 有很多相似之处，但是 Hive 是面向大规模数据分析的，不适合直接代替 MySQL 承担高并发事务处理。
+
+十二、Hive 如何调用 MapReduce？
+这是本课需要真正理解的技术原理。
+
+例如执行：
+SELECT age, COUNT(*)
+FROM student
+GROUP BY age;
+
+
+Hive 会经历以下过程：
+1. SQL 解析
+   
+   Hive 解析 SQL，检查语法是否正确。
+2. 语义分析
+   
+   通过 Metastore 查询 student 表的结构、字段类型和 HDFS 存储位置。
+3. 生成执行计划
+   
+   将 SQL 转换为底层计算任务。
+4. 提交 YARN
+   
+   将 MapReduce 作业提交给 ResourceManager。
+5. 分布式计算
+   
+   worker1、worker2 上的 NodeManager 负责运行计算任务。
+6. 返回结果
+   
+   Hive 获取计算结果并通过 Beeline 展示。
+
+你可以通过以下命令查看 SQL 执行计划：
+EXPLAIN
+SELECT age, COUNT(*)
+FROM student
+GROUP BY age;
+
+
+查看 YARN 任务：
+yarn application -list
+
+
+查看 MapReduce 作业：
+mapred job -list
+
+
+也可以打开 YARN Web UI：
+http://master:8088
+
+
+在这里可以看到 Hive 提交的计算任务。
+
+注意：不是每条 Hive SQL 都会启动 MapReduce。例如简单的元数据查询、部分简单查询可能直接返回结果；GROUP BY 等需要分布式聚合的查询更适合观察计算任务。
+
+本课通过这个过程，将前面第2、3、4课的知识真正串联起来。
+十三、查看 Hive 在 HDFS 中实际保存的数据
+退出 Beeline：
+!quit
+
+
+在 master 执行：
+hdfs dfs -ls /user/hive/warehouse
+
+
+你应该能看到：
+school.db
+
+
+继续查看：
+hdfs dfs -ls /user/hive/warehouse/school.db
+
+
+预期：
+student
+
+
+查看数据文件：
+hdfs dfs -ls /user/hive/warehouse/school.db/student
+
+
+你会发现，Hive 创建的数据库和表，实际上对应着 HDFS 中的目录和数据文件。
+Hive 数据存储结构
+HDFS
+
+/user/hive/warehouse
+
+school.db
+
+student
+
+000000_0
+
+
+
+
+
+
+文件名可能因实际执行方式和版本而不同。
+
+这里还要记住一个知识点：
+- MySQL 保存表结构等元数据。
+- HDFS 保存表中的实际数据。
+- Hive 负责把两者联系起来。
+
+十四、Hive 常见故障排查
+实际部署过程中，下面这些问题比较常见。
+故障现象	可能原因	排查方向
+Metastore 启动失败	MySQL 连接失败	检查3306端口、账号密码
+No suitable driver	JDBC 驱动缺失	检查 Hive/lib
+Schema initialization failed	元数据库未初始化	检查 schematool
+Version information not found	Schema 初始化失败	检查 MySQL 表
+Connection refused 9083	Metastore 未启动	检查9083端口
+Connection refused 10000	HiveServer2 未启动	检查10000端口
+Permission denied	HDFS 权限不足	检查 warehouse 权限
+Application FAILED	YARN 执行失败	查看 ResourceManager 和 NodeManager 日志
+
+常用排查命令：
+# 查看 Hive 进程
+jps
+
+# 查看 Hive 日志
+tail -100 $HIVE_HOME/logs/metastore.log
+
+tail -100 $HIVE_HOME/logs/hiveserver2.log
+
+# 查看端口
+ss -lntp
+
+# 查看 YARN 节点
+yarn node -list
+
+# 查看 YARN 作业
+yarn application -list
+
+# 查看 HDFS 状态
+hdfs dfsadmin -report
+
+# 查看 Hive Schema
+schematool -dbType mysql -info
+
+
+另外，实验环境中 Hive、Hadoop、MySQL 的版本组合如果出现 Java 类版本错误、Hadoop API 不兼容等问题，不要直接修改 Hadoop 原有安装包，应先核对 Hive 依赖及实际运行的 Java 版本。
+
+十五、本课知识总结
+今天我们完成了 Hadoop 生态中非常重要的一环。
+技术	本课掌握的内容
+Apache Hive	数据仓库部署与 SQL 操作
+Metastore	元数据管理服务
+MySQL	Hive 元数据持久化
+JDBC	Hive 与 MySQL 连接
+HiveServer2	对外提供 SQL 服务
+Beeline	Hive 命令行客户端
+Hive SQL	数据库、表、查询、聚合
+HDFS	Hive 数据存储
+YARN	Hive 计算任务调度
+MapReduce	Hive 底层分布式计算
+
+本课知识验收
+建议你自己完成下面这些操作，不要只看教程。
+第5课实验验收清单
+0/14 已完成
+
+
+
+[ ] MySQL 安装成功，能够正常登录
+[ ] 创建 metastore 数据库和 hive 用户
+[ ] 安装 Hive 并配置环境变量
+[ ] 配置 MySQL JDBC 驱动
+[ ] 创建 hive-site.xml
+[ ] 初始化 Metastore Schema
+[ ] 成功启动 Metastore（9083）
+[ ] 成功启动 HiveServer2（10000）
+[ ] 通过 Beeline 连接 Hive
+[ ] 创建 school 数据库和 student 表
+[ ] 加载 HDFS 中的学生数据
+[ ] 完成 GROUP BY、COUNT、AVG 等 SQL 查询
+[ ] 通过 HDFS 查看 Hive 实际存储的数据
+[ ] 通过 YARN Web UI 查看 Hive 计算任务
+重置验收清单
+
+十六、下一课学习目标
+下一课 · 第6课
+Apache Spark 分布式计算平台部署
+
+
+
+
+
+
+
+
+infoworld.com
+
+
+核心学习内容：
+1. Spark 架构与核心组件。
+2. Spark Core、RDD 基本原理。
+3. Spark Driver、Executor、Worker。
+4. Spark Standalone 集群部署。
+5. Spark 与 Hadoop HDFS 集成。
+6. Spark on YARN 模式部署。
+7. 使用 Spark Shell 执行分布式计算。
+8. 使用 PySpark 编写数据处理程序。
+9. Spark SQL 数据分析实战。
+10. Spark 作业监控与故障排查。
+下一课的实战目标：
+
+在现有的 master、worker1、worker2 三台 Rocky Linux 服务器上部署 Spark，让 Spark 能够读取 HDFS 中的数据，并使用分布式计算完成数据统计。
+
+最后强调一下整个学习路线：
+Hadoop
+  |
+  +-- HDFS       分布式存储
+  |
+  +-- YARN       资源管理
+  |
+  +-- MapReduce  分布式计算
+  |
+  +-- Hive       SQL 数据仓库
+  |
+  +-- Spark      高性能分布式计算
+        |
+        +-- Spark Core
+        +-- Spark SQL
+        +-- PySpark
+        +-- Spark on YARN
+
+
+学完 Hive 和 Spark，你就开始具备搭建传统 Hadoop 大数据分析平台的核心能力了。
+
+下一步我们再把 Spark、Hive、HDFS 和 YARN 串联起来，完成一个真正的数据分析项目。

@@ -1,0 +1,1017 @@
+第9课：Spark on Kubernetes —— Spark 任务提交到 K8s
+企业级大数据平台实战
+ 第9 / 30课
+
+
+本节课开始进入 Spark 与 Kubernetes 的集成阶段。
+
+前面我们已经学习了：
+- 第6课：Spark 基础架构与部署，理解 Driver、Executor、Cluster Manager。
+- 第7课：Spark Standalone 集群部署，搭建 Spark Master、Worker 集群。
+- 第8课：Spark SQL 与 PySpark，学习 DataFrame、SQL 和 Python 数据处理。
+今天我们学习另一种企业级部署方式：让 Kubernetes 负责管理 Spark 计算任务。
+
+学完之后，你将能够在 Kubernetes 集群中提交 Spark 作业，由 Kubernetes 自动创建 Driver Pod 和 Executor Pod，完成分布式计算。
+一、本节课学习目标
+本节课需要掌握以下内容：
+序号	学习内容	掌握目标
+1	Spark on Kubernetes 架构	理解 Spark 与 K8s 的协作方式
+2	Spark 镜像构建	制作能够运行 Spark 作业的容器镜像
+3	Spark K8s Client	从外部客户端向 K8s 提交任务
+4	Driver Pod	理解 Driver 在 K8s 中的运行机制
+5	Executor Pod	理解 Executor 的动态创建与销毁
+6	RBAC 权限	配置 ServiceAccount、Role、RoleBinding
+7	Spark Submit	使用 spark-submit 提交任务
+8	故障排查	排查 Pod、镜像、权限及任务运行问题
+
+
+二、为什么需要 Spark on Kubernetes？
+先回顾一下第7课学习的 Spark Standalone 集群。
+1. Spark Standalone 架构
+
+
+
+
+
+
+
+
+docs.cloud.sdu.dk
+
+
+传统 Standalone 模式：
+- Spark Master：管理 Spark 集群。
+- Spark Worker：提供计算资源。
+- Driver：负责任务调度。
+- Executor：负责实际计算。
+例如：
+Spark Master
+    |
+    +---- Worker1
+    |        |
+    |        +---- Executor
+    |
+    +---- Worker2
+             |
+             +---- Executor
+
+
+这种方式需要单独维护 Spark Master 和 Worker 集群。
+2. Spark on Kubernetes 架构
+
+
+
+
+
+
+
+
+capitalone.com
+
+
+在 Kubernetes 模式下：
+- Kubernetes API Server：接收 Spark 创建 Pod 的请求。
+- Driver Pod：负责 Spark 任务调度。
+- Executor Pod：负责分布式计算。
+- Kubernetes Scheduler：负责 Pod 调度。
+- Container Runtime：负责运行 Spark 容器。
+例如：
+             用户提交 Spark 任务
+                     |
+                     v
+               spark-submit
+                     |
+                     v
+              Kubernetes API
+                     |
+                     v
+                Driver Pod
+                     |
+          +----------+----------+
+          |          |          |
+          v          v          v
+      Executor1  Executor2  Executor3
+          |          |          |
+          +----------+----------+
+                     |
+                  计算结果
+
+
+这里有一个重要变化：
+
+Kubernetes 不需要部署 Spark Master 和 Spark Worker，就可以管理 Spark 的计算任务。
+
+注意：这不意味着 Spark Standalone 没有价值。两种部署方式适用于不同的基础设施和运维需求。
+
+三、Spark on Kubernetes 的核心运行机制
+这部分是本节课最重要的知识。
+1. Driver Pod 是什么？
+Driver 是 Spark 应用程序的控制中心。
+
+在 Kubernetes 模式下，Driver 通常运行在一个独立的 Pod 中。
+
+它负责：
+1. 初始化 SparkContext。
+2. 创建 Spark 作业。
+3. 将任务划分为 Stage 和 Task。
+4. 申请 Executor Pod。
+5. 分配任务给 Executor。
+6. 汇总计算结果。
+例如：
+spark-submit
+     |
+     v
+ Driver Pod
+     |
+     +---- 创建 Executor Pod
+     |
+     +---- 分配计算任务
+     |
+     +---- 监控 Executor
+     |
+     +---- 汇总结果
+
+
+2. Executor Pod 是什么？
+Executor 是 Spark 的实际计算执行单元。
+
+例如，你提交一个 PySpark 程序：
+data = spark.range(1, 1000000)print(data.count())
+
+
+
+Spark 会将计算任务拆分成多个 Task，分配给不同 Executor 执行。
+             Driver Pod
+                 |
+       +---------+---------+
+       |         |         |
+       v         v         v
+   Executor1 Executor2 Executor3
+       |         |         |
+       v         v         v
+    Task 1    Task 2    Task 3
+       |         |         |
+       +---------+---------+
+                 |
+                 v
+             Driver 汇总
+
+
+注意：
+- Driver 负责协调。
+- Executor 负责计算。
+- Executor 的数量可以根据任务配置动态调整。
+- 作业结束后，Spark 会清理相关 Pod（正常情况下）。
+3. 两种提交模式
+Spark on Kubernetes 主要涉及两种提交方式。
+模式	说明
+Client Mode	Driver 在提交客户端所在的位置运行
+Cluster Mode	Driver 直接运行在 Kubernetes Pod 中
+
+本课程重点学习 Cluster Mode，因为它更适合容器化部署和企业级任务管理。
+四、准备 Kubernetes 环境
+我们直接使用之前已经搭建好的 Kubernetes 集群，不重新安装 Kubernetes。
+
+本课程涉及两套环境，注意区分：
+环境一：Hadoop / Spark Linux 环境
+master
+
+192.168.79.10
+
+worker1
+
+192.168.79.11
+
+worker2
+
+192.168.79.12
+
+
+运行 Hadoop、Hive、Spark Standalone 等组件。
+
+环境二：Kubernetes 集群
+k8s-master
+
+192.168.79.130
+
+k8s-node1
+
+现有节点
+
+k8s-node2
+
+现有节点
+
+
+Rocky Linux 9.8、Kubernetes v1.37.2、containerd 2.4.2、Calico。
+
+本节采用以下部署方案：
+- 在 master（192.168.79.10） 上使用 Spark 客户端提交任务。
+- Spark Driver 和 Executor 由 Kubernetes 创建。
+- Kubernetes 使用原来的三个节点运行 Spark Pod。
+- 使用专门的 spark Namespace 隔离 Spark 任务。
+整体结构：
+master 192.168.79.10
+       |
+       | spark-submit
+       |
+       v
+k8s-master 192.168.79.130:6443
+       |
+       v
+Kubernetes API Server
+       |
+       +---- Driver Pod
+       |
+       +---- Executor Pod
+       |
+       +---- Executor Pod
+
+
+这里不需要在 Kubernetes 节点上另外安装 Spark Standalone Master 和 Worker。
+1. 检查 Kubernetes 集群
+在 k8s-master 上执行：
+kubectl get nodes -o wide
+
+
+确认三个节点均为 Ready：
+kubectl get pods -A
+
+
+2. 创建 Spark Namespace
+在 k8s-master 上执行：
+kubectl create namespace spark
+
+
+查看：
+kubectl get namespaces
+
+
+应该看到：
+NAME              STATUS
+default           Active
+kube-system       Active
+spark             Active
+
+
+为什么单独创建 Namespace？
+
+因为企业环境通常会把不同业务任务隔离开：
+Kubernetes
+    |
+    +---- default
+    |
+    +---- kube-system
+    |
+    +---- monitoring
+    |
+    +---- spark
+    |
+    +---- flink
+
+
+这样可以分别管理 Spark、Flink、监控系统等组件。
+
+五、配置 Spark RBAC 权限
+这是本节课的重点之一。
+1. 为什么需要 RBAC？
+想象一下：
+
+Spark Driver Pod 启动之后，需要创建三个 Executor Pod。
+
+但是 Kubernetes 不会允许任意 Pod 随意创建其他 Pod。
+
+因此 Driver 必须拥有 Kubernetes API 的访问权限。
+
+这就需要：
+- ServiceAccount：Pod 使用的身份。
+- Role：定义允许执行哪些操作。
+- RoleBinding：将 Role 权限绑定到 ServiceAccount。
+它们之间的关系：
+
+
+
+
+
+
+
+
+linkedin.com
+
+
+2. 创建 ServiceAccount
+在 k8s-master 上执行：
+kubectl create serviceaccount spark \
+  -n spark
+
+
+查看：
+kubectl get serviceaccount -n spark
+
+
+结果：
+NAME      SECRETS   AGE
+default   0         ...
+spark     0         ...
+
+
+这里的 spark 就是 Driver Pod 将使用的身份。
+3. 创建 RBAC 配置文件
+创建文件：
+vim spark-rbac.yaml
+
+
+写入以下内容：
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spark-role
+  namespace: spark
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+      - services
+      - configmaps
+    verbs:
+      - create
+      - get
+      - list
+      - watch
+      - delete
+      - patch
+      - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spark-rolebinding
+  namespace: spark
+subjects:
+  - kind: ServiceAccount
+    name: spark
+    namespace: spark
+roleRef:
+  kind: Role
+  name: spark-role
+  apiGroup: rbac.authorization.k8s.io
+
+
+这里创建了两个资源：
+资源	作用
+Role	允许操作 Pod、Service、ConfigMap
+RoleBinding	将 spark-role 授权给 spark 用户
+
+注意：这里使用的是 Role，而不是 ClusterRole。
+
+因为 Spark Driver 和 Executor 都运行在 spark Namespace 中，不需要赋予整个 Kubernetes 集群的管理权限。
+4. 应用 RBAC 配置
+kubectl apply -f spark-rbac.yaml
+
+
+检查：
+kubectl get role -n spark
+kubectl get rolebinding -n spark
+
+
+5. 验证权限
+执行：
+kubectl auth can-i create pods \
+  --as=system:serviceaccount:spark:spark \
+  -n spark
+
+
+预期：
+yes
+
+
+再执行：
+kubectl auth can-i create services \
+  --as=system:serviceaccount:spark:spark \
+  -n spark
+
+
+预期：
+yes
+
+
+验证不能访问其他 Namespace：
+kubectl auth can-i create pods \
+  --as=system:serviceaccount:spark:spark \
+  -n default
+
+
+预期：
+no
+
+
+本阶段验收
+Spark ServiceAccount 已经拥有在 spark Namespace 内创建和管理所需资源的权限。
+
+官方 Spark 文档也明确要求 Driver 使用的 ServiceAccount 具有创建和监控 Executor Pod 等资源的权限。
+Spark 4.3.0 Documentation+1
+
+
+六、配置 Spark 客户端访问 Kubernetes
+这里需要理解一个容易混淆的地方：
+
+Spark Submit 客户端和 Spark Driver Pod 使用的身份不是一回事。
+角色	身份来源	用途
+spark-submit 客户端	kubeconfig	向 Kubernetes 提交任务
+Driver Pod	ServiceAccount	创建 Executor Pod
+Executor Pod	Spark 应用运行身份	执行计算任务
+
+1. 获取 Kubernetes API 地址
+在 k8s-master 上执行：
+kubectl cluster-info
+
+
+查看 API Server 地址。
+
+按照我们的环境，通常是：
+https://192.168.79.130:6443
+
+
+也可以查看：
+kubectl config view --minify
+
+
+2. 将 kubeconfig 提供给 Spark 客户端
+在 master（192.168.79.10） 上执行：
+mkdir -p ~/.kube
+chmod 700 ~/.kube
+
+
+从 k8s-master 将管理员配置文件复制过来：
+scp root@192.168.79.130:/etc/kubernetes/admin.conf \
+  ~/.kube/config
+
+
+设置权限：
+chmod 600 ~/.kube/config
+
+
+注意：
+
+这是为了本次学习快速打通链路，admin.conf 通常具有很高的集群权限。
+
+生产环境不要把集群管理员 kubeconfig 直接交给普通 Spark 提交用户，应使用权限受限的提交身份。
+3. 验证连接
+在 master 上执行：
+kubectl get nodes
+
+
+如果能够正常看到：
+k8s-master
+k8s-node1
+k8s-node2
+
+
+说明 Spark 客户端已经具备访问 Kubernetes API 的条件。
+
+还要确认：
+kubectl config current-context
+
+
+以及：
+curl -k https://192.168.79.130:6443/version
+
+
+后一个命令用于检查 API Server 网络连通性，-k 仅用于本次连通性测试，不代表生产环境应该关闭证书校验。
+
+七、准备 Spark 容器镜像
+Spark on Kubernetes 与传统 Standalone 最大的区别之一，就是 Spark Driver 和 Executor 都需要运行在容器中。
+
+所以需要准备 Spark 镜像。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+5
+
+
+
+
+
+
+
+
+
+
+
+1. 镜像里面有什么？
+例如 Spark 镜像：
+apache/spark:4.3.0
+
+
+里面包含 Spark 运行所需要的程序和依赖。
+
+大致结构：
+Spark Container
+    |
+    +---- Java Runtime
+    |
+    +---- Spark Runtime
+    |
+    +---- Spark Libraries
+    |
+    +---- Spark Examples
+    |
+    +---- spark-submit
+    |
+    +---- Driver / Executor 启动程序
+
+
+特别注意版本一致性：
+
+你之前安装的 Spark Standalone 与本节 Spark on Kubernetes 不一定必须使用同一套集群，但建议本次 Kubernetes 运行镜像与提交端 Spark 版本保持一致。
+
+先在 master 上查看：
+spark-submit --version
+
+
+例如，如果显示：
+version 4.3.0
+
+
+那么本节就使用：
+apache/spark:4.3.0
+
+
+如果你实际安装的是其他版本，就把后面的镜像标签和示例 JAR 文件名一起改成对应版本。
+2. 检查 Kubernetes 节点能否拉取镜像
+在每台 Kubernetes 节点上分别执行：
+crictl pull apache/spark:4.3.0
+
+
+然后查看：
+crictl images | grep spark
+
+
+注意，你的 Kubernetes 使用 containerd，不需要为了 Spark 再安装 Docker Engine。
+
+如果 Docker Hub 无法正常访问，就需要使用你之前配置的国内镜像加速方案，或者在可访问的环境中拉取后将镜像导入各个节点。
+3. 为什么所有节点都需要能够获取镜像？
+因为 Kubernetes 可能把 Driver 和 Executor 调度到任意节点。
+
+例如：
+k8s-master
+    Driver Pod
+
+k8s-node1
+    Executor Pod
+
+k8s-node2
+    Executor Pod
+
+
+如果某台节点无法获取 Spark 镜像，就可能出现：
+ErrImagePull
+ImagePullBackOff
+
+
+
+八、使用 spark-submit 提交 Spark 任务
+现在进入真正的实战环节。
+
+我们使用 Spark 自带的 SparkPi 示例程序，不需要自己编写 Java 程序。
+1. 检查 Spark 客户端
+在 master（192.168.79.10） 上执行：
+spark-submit --version
+
+
+再检查 Spark 示例 JAR：
+ls $SPARK_HOME/examples/jars/
+
+
+如果使用 Spark 4.3.0，通常需要找到：
+spark-examples_2.13-4.3.0.jar
+
+
+如果实际版本不同，以你本机文件为准。
+2. 提交 Spark 任务
+在 master 上执行：
+spark-submit \
+  --master k8s://https://192.168.79.130:6443 \
+  --deploy-mode cluster \
+  --name spark-pi-demo \
+  --class org.apache.spark.examples.SparkPi \
+  --conf spark.executor.instances=2 \
+  --conf spark.executor.cores=1 \
+  --conf spark.executor.memory=1g \
+  --conf spark.driver.memory=1g \
+  --conf spark.kubernetes.namespace=spark \
+  --conf spark.kubernetes.container.image=apache/spark:4.3.0 \
+  --conf spark.kubernetes.authenticate.driver.serviceAccountName=spark \
+  local:///opt/spark/examples/jars/spark-examples_2.13-4.3.0.jar \
+  1000
+
+
+这里有几个重要参数：
+参数	说明
+--master	指定 Kubernetes API Server
+--deploy-mode cluster	Driver 运行在 Kubernetes Pod 中
+--name	Spark 应用名称
+--class	指定 Java 主类
+spark.executor.instances	创建 2 个 Executor
+spark.executor.cores	每个 Executor 使用 1 个 CPU Core
+spark.executor.memory	每个 Executor 使用 1GB 内存
+spark.driver.memory	Driver 使用 1GB 内存
+spark.kubernetes.namespace	使用 spark Namespace
+spark.kubernetes.container.image	指定 Spark 镜像
+serviceAccountName	指定 Driver 使用的 ServiceAccount
+local:///...	使用容器镜像内部的 JAR 文件
+
+最后的 1000 是 SparkPi 程序的计算参数。
+
+注意两个细节：
+1. local:/// 表示 JAR 文件已经存在于容器内部，不是提交机器的本地文件路径。
+2. 这里使用的是 Scala 2.13 对应的 Spark 示例 JAR。必须确保 JAR 版本和容器镜像版本匹配。
+这条命令是本节最核心的实战命令。它使用 Kubernetes 原生调度，而不是之前的 spark://master:7077。
+3. 观察 Pod 创建过程
+在 k8s-master 上打开另一个终端：
+watch kubectl get pods -n spark -o wide
+
+
+你可能会看到类似结果：
+NAME                         READY   STATUS
+spark-pi-demo-xxxx-driver    1/1     Running
+spark-pi-demo-xxxx-exec-1    1/1     Running
+spark-pi-demo-xxxx-exec-2    1/1     Running
+
+
+其中：
+- driver：Driver Pod。
+- exec-1：第一个 Executor Pod。
+- exec-2：第二个 Executor Pod。
+具体 Pod 名称由 Spark 自动生成。
+关键验收
+你应该能够在 Kubernetes 中看到 Driver 和 Executor，而不是在 Spark Standalone Web UI 中看到它们。
+4. 查看 Driver 日志
+先获取 Driver Pod 名称：
+kubectl get pods -n spark
+
+
+然后：
+kubectl logs -f <Driver-Pod名称> -n spark
+
+
+例如：
+kubectl logs -f spark-pi-demo-xxxx-driver -n spark
+
+
+正常情况下，可以在日志中找到类似：
+Pi is roughly 3.141...
+
+
+这说明 Spark 任务已经完成。
+5. 查看 Executor 日志
+kubectl get pods -n spark
+
+
+找到 Executor：
+kubectl logs <Executor-Pod名称> -n spark
+
+
+也可以使用：
+kubectl describe pod <Executor-Pod名称> -n spark
+
+
+查看 Pod 的调度情况、容器状态、镜像拉取和事件信息。
+6. 查看任务结束后的 Pod
+执行：
+kubectl get pods -n spark
+
+
+正常情况下：
+- Executor Pod 会退出并被清理。
+- Driver Pod 通常保留为 Completed 状态。
+- Driver Pod 不再消耗实际运行中的计算资源。
+Driver Pod 可以作为这次 Spark 应用的 Kubernetes 记录，方便后续查看日志和排错。
+Spark 4.0.5 Documentation+1
+
+
+九、Spark on Kubernetes 的资源管理
+这一节我们理解 Kubernetes 如何管理 Spark 的计算资源。
+1. Spark Executor 数量控制
+例如：
+--conf spark.executor.instances=2
+
+
+表示申请两个 Executor。
+
+如果修改为：
+--conf spark.executor.instances=3
+
+
+就会申请三个 Executor。
+
+但是要注意，申请数量不代表一定能够成功创建，最终还要看 Kubernetes 是否有足够资源。
+2. CPU 和内存配置
+例如：
+--conf spark.executor.cores=1
+--conf spark.executor.memory=1g
+--conf spark.driver.memory=1g
+
+
+可以理解为：
+Spark 任务资源规划
+1 GB
+Driver 内存
+
+
+2 GB
+两个 Executor 内存合计
+
+
+1 Core
+Driver CPU（默认值）
+
+
+2 Cores
+两个 Executor CPU 合计
+
+
+
+这是 JVM 堆内存和 Spark Core 的示意规划，不等于 Pod 的完整资源上限。实际容器开销还需要考虑 Overhead 等配置。
+
+3. Kubernetes 如何调度 Executor？
+假设：
+k8s-master
+k8s-node1
+k8s-node2
+
+
+Kubernetes Scheduler 根据节点可用资源、节点约束和调度策略安排 Pod。
+
+例如：
+k8s-master
+    |
+    +---- Driver Pod
+
+k8s-node1
+    |
+    +---- Executor Pod
+
+k8s-node2
+    |
+    +---- Executor Pod
+
+
+注意：这是可能的分布情况，不是固定分配。Kubernetes 也可能把多个 Pod 安排在同一台节点上。
+
+可以使用：
+kubectl get pods -n spark -o wide
+
+
+查看每个 Pod 实际运行在哪个节点。
+
+十、Spark on Kubernetes 常见故障排查
+这一部分在企业运维中非常重要。
+故障现象	常见原因	排查命令
+ImagePullBackOff	镜像拉取失败	kubectl describe pod
+Pending	节点资源不足或调度约束	kubectl describe pod
+CrashLoopBackOff	容器程序启动失败	kubectl logs
+Forbidden	RBAC 权限不足	kubectl auth can-i
+Driver 无法连接 Executor	网络或端口通信异常	查看 Driver、Executor 日志
+Driver 无法创建 Pod	ServiceAccount 权限不够	检查 RoleBinding
+Pod OOMKilled	内存不足	kubectl describe pod
+
+1. 排查镜像拉取失败
+kubectl describe pod <Pod名称> -n spark
+
+
+重点观察：
+Events:
+  Failed to pull image
+  ErrImagePull
+  ImagePullBackOff
+
+
+2. 排查 RBAC 权限不足
+kubectl auth can-i create pods \
+  --as=system:serviceaccount:spark:spark \
+  -n spark
+
+
+如果返回：
+no
+
+
+说明权限配置存在问题。
+3. 排查内存不足
+kubectl describe pod <Pod名称> -n spark
+
+
+如果看到：
+Reason: OOMKilled
+
+
+说明容器可能因为超过内存限制被系统终止。
+4. 删除 Spark 任务
+例如：
+kubectl delete pod <Driver-Pod名称> -n spark
+
+
+删除 Driver Pod 可以触发 Spark 应用相关资源的清理。
+
+也可以直接清理整个学习 Namespace：
+kubectl delete namespace spark
+
+
+注意：这会删除该 Namespace 中的所有资源，不要在里面存放其他业务应用。
+
+十一、Client Mode 与 Cluster Mode 对比
+这两个模式一定要分清楚。
+Client Mode
+Driver 在客户端运行
+Spark Client（master）
+      |
+      +---- Driver
+      |
+      +---- Kubernetes API
+                  |
+                  +---- Executor Pod
+                  +---- Executor Pod
+
+
+Driver 不在 Kubernetes Pod 内运行，客户端需要保持运行，适合交互式开发、调试等场景。
+
+Cluster Mode
+Driver 在 Kubernetes 内运行
+Spark Client（master）
+      |
+      v
+Kubernetes API
+      |
+      v
+   Driver Pod
+      |
+      +---- Executor Pod
+      +---- Executor Pod
+
+
+Driver 由 Kubernetes 管理，客户端提交任务后不需要一直承担 Driver 的运行工作，更适合生产环境的批处理任务。
+
+本课程主要采用 Cluster Mode。
+
+官方文档：Apache Spark 4.3.0：Running on Kubernetes。
+十二、Spark on Kubernetes 与 Spark Standalone 对比
+这是今天需要掌握的核心知识点。
+对比项目	Standalone	Kubernetes
+集群管理	Spark Master	Kubernetes
+计算节点	Spark Worker	Kubernetes Node
+Driver	独立进程或容器	Driver Pod
+Executor	Worker 上运行	Executor Pod
+资源调度	Spark Master	K8s Scheduler
+任务隔离	Spark 应用级	Namespace、Pod 等
+容器管理	可选	原生支持
+弹性扩缩	支持动态资源分配	支持动态创建 Executor
+运维方式	Spark 集群运维	Kubernetes 运维
+
+特别记住：
+
+Spark on Kubernetes 并不是把 Spark Standalone 安装到 Kubernetes，而是让 Kubernetes 成为 Spark 的集群资源管理器。
+
+另外，Spark on Kubernetes 并不意味着自动获得 HDFS 数据存储能力。后续 Spark 仍然可以通过 Hadoop 客户端访问 HDFS、Hive 等数据源。
+PySpark 镜像补充
+今天用 SparkPi 验证的是 JVM/Scala 作业。
+
+如果要提交第8课学习的 PySpark 程序，还需要准备包含 Python 运行环境及 Spark Python 绑定的镜像。
+
+Spark 官方提供了 Python Dockerfile，可以使用 docker-image-tool.sh 构建相应镜像。
+Spark 4.0.5 Documentation+1
+
+
+十三、本课知识验收
+下面这几个问题，你应该能够回答。
+第9课知识测试
+5/5 已作答
+
+1. Spark on Kubernetes 中，谁负责创建 Executor Pod？
+
+Spark Master
+
+Driver Pod
+
+Kubernetes Worker
+
+正确答案：Driver Pod
+
+Driver 通过 Kubernetes API 创建和管理 Executor Pod。
+
+
+
+2. Spark on Kubernetes 的 Cluster Mode 中，Driver 运行在哪里？
+
+提交客户端
+
+Spark Master
+
+Kubernetes Pod
+
+回答正确
+
+Cluster Mode 下 Driver 运行在 Kubernetes 的 Driver Pod 中。
+
+
+
+3. Spark Driver 需要什么 Kubernetes 身份才能创建 Executor？
+
+ServiceAccount
+
+NodePort
+
+PersistentVolume
+
+回答正确
+
+ServiceAccount 配合 Role 和 RoleBinding 授权。
+
+
+
+4. Spark on Kubernetes 是否必须安装 Spark Standalone Master？
+
+必须
+
+不必须
+
+必须安装三个
+
+回答正确
+
+Kubernetes 本身承担集群资源管理和调度职责。
+
+
+
+5. spark-submit 中 local:/// 的含义是什么？
+
+提交机器的本地文件
+
+容器镜像内部的文件
+
+HDFS 文件
+
+正确答案：容器镜像内部的文件
+
+local:/// 指向 Driver/Executor 容器镜像内部已经存在的文件。
+
+
+3 / 5 分
+重新测试
+十四、本课实战验收清单
+完成本课后，你的实际环境应该达到以下状态：
+- [ ] Kubernetes 集群三个节点正常。
+- [ ] 创建 spark Namespace。
+- [ ] 创建 Spark ServiceAccount。
+- [ ] 创建 Role 和 RoleBinding。
+- [ ] 验证 ServiceAccount 的 RBAC 权限。
+- [ ] Spark 客户端可以访问 Kubernetes API。
+- [ ] 准备好与 Spark 客户端版本匹配的镜像。
+- [ ] 成功执行 spark-submit。
+- [ ] Kubernetes 自动创建 Driver Pod。
+- [ ] Kubernetes 自动创建 Executor Pod。
+- [ ] 成功执行 SparkPi，得到约 3.141 的计算结果。
+- [ ] 能够查看 Driver、Executor 日志。
+
+十五、下一课学习目标
+下一课
+第10 / 30课
+
+Spark 企业级开发与性能优化
+主要学习内容：
+1. Spark RDD、DataFrame 和 Dataset 进阶。
+2. Spark SQL 执行计划与 Catalyst 优化器。
+3. Shuffle 原理与性能瓶颈。
+4. Partition 分区优化。
+5. Cache、Persist 缓存机制。
+6. Broadcast Join 与 Shuffle Join。
+7. Executor 内存管理与 GC 优化。
+8. Spark 动态资源分配。
+9. Spark History Server 与任务运行历史分析。
+10. 企业级 Spark 作业性能调优实战。
+实战目标： 编写一个 Spark 数据处理任务，分析执行计划，制造 Shuffle 性能问题，并通过分区、Join 和内存参数优化运行效率。
+
+本课结束后，Spark 基础部署、Standalone 集群和 Kubernetes 集群运行模式就形成了完整的知识链。后续再进入 HBase、Kafka、Structured Streaming、Flink 等大数据组件。
+
+你可以先完成第9课的实战命令，尤其是 RBAC 和 SparkPi 提交。如果遇到问题，把命令输出和 Pod 状态发给我，我会按你的实际集群逐步排查。
+
+明天也可以安排继续学习第10课。

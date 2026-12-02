@@ -1,0 +1,1071 @@
+第4课：网络抓包与流量分析
+网络安全与白帽黑客实战课程
+ 第4课 / 网络分析
+
+
+本节课学习三个核心内容：
+1. Wireshark：网络抓包工具，观察网络中实际传输的数据。
+2. 数据包结构：理解 Ethernet、IP、TCP、UDP 等协议头部。
+3. TCP 三次握手：通过真实数据包理解 TCP 如何建立连接。
+这节课非常重要。以后学习漏洞分析、渗透测试、内网安全、协议分析、网络排障，都离不开抓包技术。
+
+一、什么是网络抓包？
+先理解一个问题：
+
+当你在浏览器输入：
+https://www.baidu.com
+
+
+然后按下回车，电脑究竟做了什么？
+
+实际上，电脑会产生很多网络数据：
+浏览器发起请求
+       |
+       v
+DNS 查询百度的 IP 地址
+       |
+       v
+建立 TCP 连接
+       |
+       v
+进行 TLS 加密握手
+       |
+       v
+发送 HTTPS 请求
+       |
+       v
+接收服务器响应
+       |
+       v
+浏览器显示网页
+
+
+这些网络通信过程，平时我们看不到。
+
+但是，我们可以使用网络抓包工具，把这些通信数据捕获下来，逐个分析。
+
+这就叫网络抓包（Packet Capture）。
+1.1 什么是数据包？
+网络传输的数据不是简单地把一个文件直接发送出去。
+
+而是会按照网络协议，将数据封装成一个个数据包（Packet）。
+
+例如：
+你发送一条消息：
+
+Hello World
+
+
+在网络传输过程中，可能会经过：
+Ethernet 帧
+    |
+    +-- IP 数据包
+            |
+            +-- TCP 数据段
+                    |
+                    +-- Hello World
+
+
+注意：
+- Frame：以太网帧。
+- Packet：IP 数据包。
+- Segment：TCP 数据段。
+- Payload：有效载荷，也就是实际传输的数据。
+不同协议层对数据的称呼不同。
+1.2 常见网络抓包工具
+工具	主要用途
+Wireshark	图形化抓包、协议分析
+tcpdump	Linux 命令行抓包
+tshark	Wireshark 命令行版本
+Fiddler	HTTP/HTTPS 调试分析
+Burp Suite	Web 安全测试、HTTP 请求分析
+
+本课程主要使用 Wireshark 和 tcpdump。
+二、Wireshark 安装与使用
+2.1 什么是 Wireshark？
+
+
+
+
+
+
+
+
+
+
+Wireshark
+
+一款开源网络协议分析软件，可以捕获网卡上的网络流量，并解析各种网络协议。
+
+官方网站：wireshark.org
+
+
+它可以做什么？
+- 查看电脑访问了哪些 IP。
+- 查看 TCP、UDP 通信。
+- 分析 DNS 查询。
+- 查看 HTTP 请求。
+- 分析 TCP 三次握手。
+- 分析异常连接和网络攻击流量。
+- 检查是否存在明文传输的敏感信息。
+2.2 安装 Wireshark
+如果你使用 Windows 11：
+1. 打开官方网站。
+2. 下载 Windows 安装包。
+3. 安装 Wireshark。
+4. 安装过程中允许安装 Npcap。
+5. 完成安装。
+Npcap 的作用是提供底层数据包捕获能力。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+2.3 认识 Wireshark 界面
+打开 Wireshark 后，可以看到几个主要区域：
+
+
+
+
+
+
+
+
+blog.csdn.net
+
+
+区域	作用
+Packet List	数据包列表
+Packet Details	数据包协议详细信息
+Packet Bytes	数据包原始字节
+Display Filter	显示过滤器
+
+例如，你抓取了 1000 个数据包。
+
+可以通过过滤器只查看 TCP 数据包：
+tcp
+
+
+只查看 UDP：
+udp
+
+
+只查看 DNS：
+dns
+
+
+只查看 HTTP：
+http
+
+
+只查看某个 IP：
+ip.addr == 192.168.79.130
+
+
+只查看 TCP 22 端口：
+tcp.port == 22
+
+
+注意：这里使用的是 Wireshark 的显示过滤器，不是 Linux 命令。
+
+三、数据包的结构
+这是本节课最重要的基础知识之一。
+
+我们先看一个数据包的整体结构。
+┌──────────────────────────────┐
+│ Ethernet Header              │ 以太网头部
+├──────────────────────────────┤
+│ IP Header                    │ IP 头部
+├──────────────────────────────┤
+│ TCP Header                   │ TCP 头部
+├──────────────────────────────┤
+│ Application Data             │ 应用层数据
+└──────────────────────────────┘
+
+
+这就是常见的 TCP/IP 数据封装结构。
+3.1 Ethernet 以太网头部
+以太网工作在数据链路层。
+
+它主要负责局域网内的数据传输。
+
+主要包含：
+字段	作用
+Source MAC	发送方 MAC 地址
+Destination MAC	接收方 MAC 地址
+Type	上层协议类型
+
+例如：
+源 MAC：
+00:11:22:33:44:55
+
+目标 MAC：
+AA:BB:CC:DD:EE:FF
+
+Type：
+0x0800
+
+
+其中：
+0x0800 = IPv4
+0x86DD = IPv6
+0x0806 = ARP
+
+
+以太网头部通常为 14 字节（不考虑 VLAN 标签）。
+3.2 IP 头部
+IP 协议工作在网络层。
+
+主要负责：
+- 源 IP 地址。
+- 目标 IP 地址。
+- 数据包路由。
+- 数据包分片等功能。
+IPv4 头部常见字段：
+字段	作用
+Source IP	源 IP 地址
+Destination IP	目标 IP 地址
+TTL	生存时间
+Protocol	上层协议类型
+Total Length	IP 数据包总长度
+
+例如：
+Source IP:      192.168.79.130
+Destination IP: 192.168.79.10
+TTL:            64
+Protocol:       TCP
+
+
+这里有一个重要知识点：
+
+IP 协议号：
+协议	协议号
+ICMP	1
+TCP	6
+UDP	17
+
+3.3 TCP 头部
+TCP 工作在传输层。
+
+它负责建立可靠的端到端连接。
+
+主要字段：
+字段	作用
+Source Port	源端口
+Destination Port	目标端口
+Sequence Number	序列号
+Acknowledgment Number	确认号
+Flags	控制标志
+Window Size	接收窗口
+Checksum	校验和
+
+例如：
+Source Port:      52341
+Destination Port: 443
+
+Sequence Number: 1000
+Acknowledgment:  2000
+
+Flags: SYN
+
+
+这里的 Flags 非常重要。
+
+常见 TCP 标志位：
+标志	含义
+SYN	发起连接
+ACK	确认
+FIN	正常关闭连接
+RST	重置连接
+PSH	提示尽快将数据交给应用程序
+URG	紧急指针有效
+
+后面分析 TCP 三次握手、四次挥手时，会反复看到这些标志。
+3.4 应用层数据
+应用层负责真正的业务通信。
+
+例如：
+协议	作用
+HTTP	网页通信
+HTTPS	加密网页通信
+DNS	域名解析
+SSH	安全远程登录
+FTP	文件传输
+SMTP	邮件发送
+
+例如：
+GET / HTTP/1.1
+Host: example.com
+
+
+这是一个 HTTP 请求。
+
+注意：HTTPS 的应用层数据通常经过 TLS 加密，普通抓包不能直接看到 HTTP 明文内容。
+
+四、TCP 三次握手
+这是本节课的核心内容。
+
+前面学过 TCP 是面向连接的可靠传输协议。
+
+那么问题来了：
+
+客户端和服务器之间，究竟如何建立 TCP 连接？
+
+答案就是 TCP 三次握手（Three-Way Handshake）。
+4.1 三次握手的过程
+假设：
+客户端 IP：192.168.79.100
+
+服务器 IP：192.168.79.130
+
+服务器端口：80
+
+
+客户端要访问服务器的 Web 服务。
+
+
+
+
+
+
+
+
+
+
+Before connection
+No segment has been sent; the server remains in LISTEN.
+
+
+
+
+
+
+
+
+
+
+提供反馈
+
+我们逐步理解。
+
+第一次握手：客户端发送 SYN
+
+客户端向服务器发送：
+SYN = 1
+Seq = 100
+
+
+意思是：
+
+我想和你建立 TCP 连接，我的初始序列号是 100。
+
+此时：
+客户端：SYN-SENT
+服务器：LISTEN
+
+
+第二次握手：服务器发送 SYN + ACK
+
+服务器收到客户端的 SYN 后，回复：
+SYN = 1
+ACK = 1
+
+Seq = 400
+Ack = 101
+
+
+这里为什么 Ack 是 101？
+
+因为客户端的初始序列号是 100，而 SYN 会占用一个序列号。
+
+所以：
+Ack = 100 + 1 = 101
+
+
+这表示服务器已经收到了客户端的连接请求。
+
+第三次握手：客户端发送 ACK
+
+客户端收到服务器的 SYN + ACK 后，发送：
+ACK = 1
+
+Seq = 101
+Ack = 401
+
+
+为什么 Ack 是 401？
+
+因为服务器的初始序列号是 400：
+Ack = 400 + 1 = 401
+
+
+至此，TCP 连接建立成功。
+4.2 为什么必须三次握手？
+核心目的是：
+
+让客户端和服务器双方确认彼此的发送能力和接收能力，并同步初始序列号。
+
+三次握手完成后：
+- 客户端知道服务器可以正常接收和发送。
+- 服务器知道客户端可以正常接收和发送。
+- 双方同步了 TCP 初始序列号。
+为什么不是两次？
+
+假设只有两次：
+客户端                 服务器
+   |                      |
+   |------ SYN ---------->|
+   |                      |
+   |<---- SYN + ACK ------|
+   |                      |
+
+
+服务器已经知道客户端能够发送，也已经向客户端发送了响应。
+
+但是服务器还无法确认客户端是否成功收到自己的响应。
+
+第三次 ACK 就是对服务器 SYN 的确认。
+
+这样双方才能完成连接建立。
+五、使用 Wireshark 实战分析三次握手
+理论讲完了，下面动手实验。
+5.1 开始抓包
+打开 Wireshark。
+
+选择当前正在使用的网卡，例如：
+Ethernet
+
+
+或者：
+Wi-Fi
+
+
+双击网卡开始抓包。
+
+
+
+
+
+
+
+
+docs.wpilib.org
+
+
+5.2 访问一个 HTTP 网站
+为了便于观察 TCP 握手，可以访问一个你自己有权测试的 HTTP 网站。
+
+例如：
+http://neverssl.com
+
+
+这里使用 HTTP，是为了避免 HTTPS 加密握手干扰我们对基础 TCP 连接的观察。
+5.3 过滤 SYN 数据包
+在 Wireshark 过滤框输入：
+tcp.flags.syn == 1
+
+
+这会显示 SYN 标志位为 1 的 TCP 数据包，包括：
+- SYN
+- SYN + ACK
+如果只想看第一次握手：
+tcp.flags.syn == 1 && tcp.flags.ack == 0
+
+
+如果只想看第二次握手：
+tcp.flags.syn == 1 && tcp.flags.ack == 1
+
+
+如果想查看第三次握手：
+tcp.flags.ack == 1 && tcp.flags.syn == 0
+
+
+注意：第三个过滤器会匹配大量普通 ACK 数据包，不能单独依靠它判断第三次握手。最好结合相同的 TCP 流分析。
+5.4 查看 TCP 三次握手
+找到对应的三个数据包：
+No.  Source           Destination       Info
+
+1    192.168.79.100   服务器IP          52341 → 80 [SYN]
+
+2    服务器IP         192.168.79.100    80 → 52341 [SYN, ACK]
+
+3    192.168.79.100   服务器IP          52341 → 80 [ACK]
+
+
+这就是完整的三次握手。
+
+实际抓包时，端口和序列号会有所不同。
+5.5 追踪 TCP 流
+在 Wireshark 中：
+1. 右键点击某个 TCP 数据包。
+2. 选择 Follow。
+3. 选择 TCP Stream。
+可以查看同一条 TCP 连接中的通信过程。
+
+还可以使用过滤器：
+tcp.stream eq 0
+
+
+其中 0 是一个示例流编号，你实际抓包时可能是其他数字。
+
+六、Linux 使用 tcpdump 抓包
+Wireshark 适合图形化分析，而 Linux 服务器通常没有图形界面。
+
+这时就需要使用 tcpdump。
+6.1 什么是 tcpdump？
+Linux 命令行网络抓包工具
+
+tcpdump 可以直接捕获 Linux 网卡上的网络数据包。
+
+Rocky Linux 9.8 安装：
+sudo dnf install -y tcpdump
+
+
+查看网卡：
+ip addr
+
+
+例如：
+ens160
+lo
+
+
+其中：
+- ens160：VMware 虚拟机的网络网卡。
+- lo：本地回环网卡。
+6.2 常见抓包命令
+1. 抓取所有网卡流量
+sudo tcpdump -i any
+
+
+2. 只抓取 TCP 流量
+sudo tcpdump -i ens160 tcp
+
+
+3. 只抓取 UDP 流量
+sudo tcpdump -i ens160 udp
+
+
+4. 抓取指定端口
+sudo tcpdump -i ens160 port 22
+
+
+只抓取 SSH 通信。
+
+5. 抓取指定 IP
+sudo tcpdump -i ens160 host 192.168.79.10
+
+
+6. 抓取 TCP 80 端口
+sudo tcpdump -i ens160 tcp port 80
+
+
+7. 抓取 DNS 流量
+sudo tcpdump -i ens160 port 53
+
+
+8. 抓包并保存到文件
+sudo tcpdump -i ens160 -w capture.pcap
+
+
+保存后可以将文件拿到 Windows 上，用 Wireshark 打开分析。
+
+9. 读取抓包文件
+tcpdump -r capture.pcap
+
+
+6.3 tcpdump 与 Wireshark 的区别
+对比	tcpdump	Wireshark
+操作方式	命令行	图形界面
+Linux 服务器	非常适合	可以使用
+协议分析	支持	更直观、详细
+保存文件	支持	支持
+远程服务器抓包	非常方便	通常需要导入抓包文件
+
+实际工作中，经常是：
+Linux 服务器
+    |
+    | tcpdump 抓包
+    v
+保存 capture.pcap
+    |
+    v
+Windows 电脑
+    |
+    | Wireshark 分析
+    v
+查看网络通信细节
+
+
+七、网络抓包在网络安全中的应用
+学习抓包不是为了单纯看数据包，而是为了分析网络行为。
+
+下面看看实际安全工作中如何使用抓包。
+7.1 分析异常网络连接
+假设服务器出现异常流量。
+
+使用 Wireshark：
+ip.addr == 192.168.79.130
+
+
+观察：
+- 是否有大量未知 IP 连接。
+- 是否有异常端口通信。
+- 是否频繁建立 TCP 连接。
+- 是否存在大量连接失败。
+例如：
+192.168.79.130 → 8.8.8.8:53
+192.168.79.130 → 8.8.8.8:53
+192.168.79.130 → 8.8.8.8:53
+
+
+如果出现大量 DNS 请求，就需要进一步分析原因。
+
+注意：大量 DNS 请求不一定意味着攻击，也可能是正常业务或配置问题。
+7.2 分析端口扫描行为
+还记得前面学习过的 Nmap 吗？
+
+例如：
+nmap -p- 192.168.79.130
+
+
+它会尝试探测目标的 TCP 端口。
+
+抓包时可能观察到：
+攻击测试机             目标服务器
+
+       SYN  -----------> 22
+       SYN  -----------> 80
+       SYN  -----------> 443
+       SYN  -----------> 3306
+       SYN  -----------> 8080
+
+
+如果目标端口开放，通常会回复：
+SYN + ACK
+
+
+如果目标端口关闭，通常会回复：
+RST + ACK
+
+
+如果没有收到响应，则可能是防火墙过滤、网络丢包或其他原因。
+
+因此，通过抓包可以帮助判断是否存在端口扫描行为。
+7.3 分析明文传输风险
+例如，传统 HTTP 请求：
+GET /login HTTP/1.1
+Host: example.com
+
+
+如果使用 HTTP 明文传输，部分请求内容可能被网络路径上的观察者读取。
+
+如果是 HTTPS：
+HTTP 请求
+    |
+    v
+TLS 加密
+    |
+    v
+网络传输
+
+
+普通 Wireshark 抓包通常只能看到 TLS 记录、通信 IP、端口、握手等信息，而不能直接读取加密后的 HTTP 正文。
+
+这也是为什么登录网站、支付网站必须使用 HTTPS。
+7.4 TCP SYN Flood 攻击原理
+这是网络安全中一个重要知识点。
+
+正常 TCP 建立连接：
+客户端             服务器
+
+ SYN  ------------>
+      <------------ SYN + ACK
+ ACK  ------------>
+
+
+而 SYN Flood 的基本原理是：
+
+攻击者向服务器发送大量 SYN 请求，却不完成第三次握手。
+攻击者             服务器
+
+ SYN  ------------>
+      <------------ SYN + ACK
+
+ SYN  ------------>
+      <------------ SYN + ACK
+
+ SYN  ------------>
+      <------------ SYN + ACK
+
+ SYN  ------------>
+      <------------ SYN + ACK
+
+
+服务器需要为尚未完成的连接维护一定状态。
+
+如果大量半连接占用资源，可能导致正常用户无法建立连接。
+
+
+
+
+
+
+
+
+roby.tistory.com
+
+
+这种攻击属于拒绝服务攻击（DoS）的一种。
+
+防御思路包括：
+- 配置 SYN Cookies。
+- 使用防火墙限制异常连接。
+- 配置连接速率限制。
+- 使用专业 DDoS 防护服务。
+本课程只分析原理和防御，不对公网目标实施攻击。
+
+八、本节课动手实验
+下面使用你现有的 Rocky Linux 9.8 虚拟机环境进行实验。
+
+实验目标：抓取 TCP 三次握手，并在 Wireshark 中分析。
+推荐实操
+实验1：安装 tcpdump
+在 Rocky Linux 上执行：
+sudo dnf install -y tcpdump
+
+
+查看版本：
+tcpdump --version
+
+
+查看网卡：
+ip addr
+
+
+实验2：抓取 TCP 80 端口
+打开一个终端：
+sudo tcpdump -i ens160 -nn tcp port 80
+
+
+参数说明：
+参数	含义
+-i ens160	指定网卡
+-nn	不解析域名和端口名称
+tcp	只抓取 TCP
+port 80	只抓取 80 端口
+
+然后在浏览器访问：
+http://neverssl.com
+
+
+观察终端是否出现 TCP 通信数据。
+实验3：保存抓包文件
+执行：
+sudo tcpdump -i ens160 -nn tcp port 80 -w /tmp/test.pcap
+
+
+然后访问：
+http://neverssl.com
+
+
+按 Ctrl+C 停止抓包。
+
+检查文件：
+ls -lh /tmp/test.pcap
+
+
+实验4：Wireshark 分析
+将 test.pcap 下载到 Windows 电脑，使用 Wireshark 打开。
+
+输入过滤器：
+tcp.port == 80
+
+
+找到 TCP 连接建立过程，观察：
+[SYN]
+[SYN, ACK]
+[ACK]
+
+
+然后分别展开 TCP 协议头部，查看：
+- Source Port
+- Destination Port
+- Sequence Number
+- Acknowledgment Number
+- Flags
+实验验收标准：
+
+能够在 Wireshark 中找到同一条 TCP 连接的三次握手，并解释每一个数据包的作用。
+
+九、本节课重点知识总结
+知识点	必须掌握的内容
+网络抓包	捕获网络通信数据
+Wireshark	图形化抓包分析
+tcpdump	Linux 命令行抓包
+Ethernet	MAC 地址、以太网帧
+IP	源 IP、目标 IP、TTL
+TCP	端口、序列号、确认号、标志位
+SYN	发起 TCP 连接
+ACK	确认数据
+三次握手	SYN → SYN+ACK → ACK
+SYN Flood	利用 TCP 半连接消耗资源
+
+特别记住：
+数据包封装：
+
+Ethernet
+    |
+    v
+IP
+    |
+    v
+TCP / UDP
+    |
+    v
+Application Data
+
+
+TCP 三次握手：
+第一次：SYN
+
+第二次：SYN + ACK
+
+第三次：ACK
+
+
+
+十、本节课练习题
+下面是 10 道选择题，检验一下是否真正理解了本节课。
+第4课知识测验
+10/10 已答
+
+1. Wireshark 主要用于什么？
+
+A. 管理 Linux 用户
+
+B. 捕获和分析网络数据包
+
+C. 配置 DNS 服务器
+
+D. 管理 TCP 端口
+
+回答正确
+正确答案：B
+
+Wireshark 是网络协议分析工具，可以捕获并解析网络数据包。
+
+
+
+2. Linux 中常用的命令行抓包工具是什么？
+
+A. netstat
+
+B. tcpdump
+
+C. systemctl
+
+D. iptables
+
+回答正确
+正确答案：B
+
+tcpdump 是 Linux 下常用的命令行抓包工具。
+
+
+
+3. 以太网帧中主要包含什么地址？
+
+A. MAC 地址
+
+B. IP 地址
+
+C. TCP 端口
+
+D. 域名
+
+回答正确
+正确答案：A
+
+以太网头部包含源 MAC 和目标 MAC 地址。
+
+
+
+4. IPv4 的协议号中，TCP 对应多少？
+
+A. 1
+
+B. 6
+
+C. 17
+
+D. 80
+
+回答正确
+正确答案：B
+
+TCP 协议号为 6，UDP 为 17，ICMP 为 1。
+
+
+
+5. TCP 三次握手第一次发送什么？
+
+A. ACK
+
+B. FIN
+
+C. SYN
+
+D. RST
+
+回答正确
+正确答案：C
+
+客户端首先发送 SYN，请求建立连接。
+
+
+
+6. TCP 三次握手第二次是什么？
+
+A. SYN + ACK
+
+B. ACK + FIN
+
+C. 只有 ACK
+
+D. 只有 FIN
+
+回答正确
+正确答案：A
+
+服务器收到 SYN 后，返回 SYN + ACK。
+
+
+
+7. 为什么第三次握手的 Ack 是服务器初始序列号加 1？
+
+A. TCP 端口加 1
+
+B. SYN 会占用一个序列号
+
+C. IP 地址加 1
+
+D. 因为服务器发送了一个字节
+
+回答正确
+正确答案：B
+
+SYN 标志位会消耗一个序列号，所以确认号需要加 1。
+
+
+
+8. Wireshark 只查看 DNS 流量，应该使用什么过滤器？
+
+A. tcp
+
+B. http
+
+C. dns
+
+D. arp
+
+回答正确
+正确答案：C
+
+dns 是 Wireshark 的 DNS 显示过滤器。
+
+
+
+9. TCP SYN Flood 主要利用什么原理？
+
+A. 修改 MAC 地址
+
+B. 大量建立未完成的 TCP 半连接
+
+C. 加密 DNS 数据
+
+D. 删除服务器文件
+
+回答正确
+正确答案：B
+
+攻击者大量发送 SYN，却不完成握手，使服务器维护大量半连接状态。
+
+
+
+10. SFTP 通常基于什么协议？
+
+A. FTP
+
+B. SSH
+
+C. HTTP
+
+D. DNS
+
+回答正确
+正确答案：B
+
+SFTP 是基于 SSH 的文件传输协议，通常使用 TCP 22 端口。
+
+
+得分：100 / 100
+重新答题
+
+十一、下一课学习安排
+第5课 · 下一课
+网络扫描与信息收集
+Nmap 网络扫描与主机发现
+
+
+
+
+
+
+
+
+pub.nexttechlabap.in
+
+
+下一课主要学习：
+1. Nmap 安装与基本使用。
+2. 主机发现与存活探测。
+3. TCP 端口扫描。
+4. SYN 扫描与 TCP Connect 扫描。
+5. 服务版本识别。
+6. 操作系统识别。
+7. 扫描结果分析与安全风险判断。
+实战目标： 使用 Nmap 扫描自己的 Rocky Linux 虚拟机，发现开放端口、运行服务及潜在安全风险。
+
+本节课最重要的是：学会使用 Wireshark 看懂数据包，理解 TCP 三次握手，并能够自己抓取、保存和分析网络流量。
+
+这也是从普通 Linux 运维学习迈向网络安全实战的重要一步。

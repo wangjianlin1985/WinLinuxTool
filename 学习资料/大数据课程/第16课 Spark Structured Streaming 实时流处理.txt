@@ -1,0 +1,716 @@
+第16课：Spark Structured Streaming 实时流处理
+Spark 大数据课程
+ 第16 / 30课
+
+
+本节课我们正式进入 Spark 的实时数据处理领域。
+
+前面学习的 Spark RDD、DataFrame、Spark SQL，主要是处理已经存在的数据。例如：
+- 读取 HDFS 中的文件。
+- 读取 MySQL 中的业务数据。
+- 统计每天的订单数量。
+- 分析商品销售额。
+- 使用 Spark 执行批量数据分析。
+但是，如果现在有一个电商平台，用户每秒都在产生订单，我们希望实时统计：
+1. 当前每分钟产生多少笔订单？
+2. 哪个商品卖得最多？
+3. 最近一分钟的销售额是多少？
+4. 如果订单金额超过 10000 元，立即识别出来。
+这时候就需要使用 Spark Structured Streaming（结构化流处理）。
+
+本节课我们就用 Kafka + Spark 构建一个实时订单分析系统。
+
+一、先理解什么是 Structured Streaming
+1. 批处理与流处理的区别
+假设电商平台产生了以下订单：
+订单ID	商品	金额
+1001	手机	3999
+1002	电脑	5999
+1003	平板	1999
+1004	手机	3999
+1005	耳机	299
+
+传统 Spark 批处理：
+
+先把数据积累到一定数量，或者每天凌晨执行一次任务，然后统计。
+
+
+
+
+
+
+
+
+zettabolt.com
+
+
+例如：
+df = spark.read.parquet("/data/orders")df.groupBy("product").sum("amount").show()
+
+
+
+问题是：如果每天凌晨才执行一次，那么白天产生的订单就无法及时统计。
+
+Spark Structured Streaming：
+
+Kafka 每产生一条订单，Spark 就可以持续读取新数据，处理并输出统计结果。
+
+
+
+
+
+
+
+
+dzone.com
+
+
+两者的核心区别：
+对比	批处理	流处理
+数据来源	已经存在的数据	持续产生的数据
+执行方式	一次性执行	持续运行
+数据处理	一批一批	持续处理
+典型场景	每日销售报表	实时订单监控
+Spark API	spark.read	spark.readStream
+
+2. Structured Streaming 的核心原理
+这里有一个非常重要的概念：
+
+Structured Streaming 并不是每来一条数据，就重新启动一次 Spark 程序。
+
+它是一个长期运行的流处理任务。
+
+Spark 会持续监控数据源，在内部以微批次（Micro-Batch）的方式处理数据。
+
+例如：
+Kafka 持续产生订单
+订单1
+订单2
+订单3
+订单4
+
+Kafka Topic：orders
+
+Spark Structured Streaming
+批次1
+
+订单1、2
+
+
+批次2
+
+订单3
+
+
+批次3
+
+订单4
+
+
+
+
+持续计算统计结果
+
+实时订单统计结果
+实时更新
+
+
+例如设置：
+.trigger(processingTime="5 seconds")
+
+
+
+表示 Spark 尝试每隔 5 秒启动一次微批处理。
+
+注意：这是处理触发间隔，不是严格保证 5 秒内完成处理。
+
+二、Kafka + Spark 的整体架构
+上一课我们已经学习了 Kafka 集群，以及 Broker、Topic、Partition、Producer、Consumer 等概念。
+
+这一课直接使用上一课的 Kafka 环境。
+
+整体架构如下：
+
+
+
+
+
+
+
+
+github.com
+
+
+数据流向：
+1. 电商订单系统产生订单。
+2. Kafka Producer 将订单发送到 Kafka。
+3. Kafka 将订单存储到 orders Topic。
+4. Spark Structured Streaming 持续读取 Kafka。
+5. Spark 将 JSON 字符串解析为 DataFrame。
+6. Spark 过滤异常订单。
+7. Spark 按商品统计销售数量和金额。
+8. 将结果输出到控制台、文件、数据库等目标。
+我们本节课主要完成第4～8步。
+1. 本次课程使用的三台 Linux 主机
+沿用你之前的大数据平台环境：
+主机	IP	主要用途
+master	192.168.79.10	Spark、Kafka 管理
+worker1	192.168.79.11	Spark Worker、Kafka
+worker2	192.168.79.12	Spark Worker、Kafka
+
+本节建议先在 master 上运行 Spark Structured Streaming 程序。
+
+注意：这里沿用三台主机规划，Kafka 和 Spark 的具体进程部署以你前几课实际安装情况为准。
+
+三、Spark Structured Streaming 核心 API
+这一部分非常重要，后面写实时数据处理程序都会用到。
+1. spark.read 和 spark.readStream
+之前学习 DataFrame 时：
+df = spark.read.json("/data/orders")
+
+
+
+这是读取已经存在的 JSON 文件。
+
+现在：
+df = spark.readStream.format("kafka")
+
+
+
+这是持续读取 Kafka 中的新数据。
+
+两者的区别：
+API	作用
+spark.read	批量读取
+spark.readStream	流式读取
+write	批量写入
+writeStream	持续输出
+
+2. 从 Kafka 读取数据
+示例：
+df = (    spark.readStream    .format("kafka")    .option("kafka.bootstrap.servers",            "192.168.79.10:9092")    .option("subscribe", "orders")    .option("startingOffsets", "latest")    .load())
+
+
+
+重点解释：
+参数	含义
+format("kafka")	使用 Kafka 数据源
+bootstrap.servers	Kafka Broker 地址
+subscribe	订阅 Topic
+startingOffsets	初始读取位置
+load()	创建流式 DataFrame
+
+startingOffsets 有两种常见值：
+- earliest：首次启动时，从最早的可用数据开始读取。
+- latest：首次启动时，只读取启动后产生的新数据。
+注意：恢复已有 checkpoint 时，Spark 会根据 checkpoint 恢复进度，而不是重新按照这个参数选择起点。
+3. Kafka 数据是什么格式？
+这里容易产生一个误解。
+
+Kafka 本身并不要求消息一定是 JSON。
+
+Kafka 中存储的是 Key 和 Value 的字节数据。
+
+Spark Kafka Source 读取后，主要字段包括：
+字段	类型	含义
+key	binary	消息 Key
+value	binary	消息 Value
+topic	string	Topic 名称
+partition	int	分区编号
+offset	long	消息偏移量
+timestamp	timestamp	消息时间
+
+例如 Kafka 中的一条消息：
+{
+  "order_id": 1001,
+  "product": "手机",
+  "amount": 3999,
+  "city": "北京"
+}
+
+
+Spark 读取后，JSON 内容位于 value 字段中，而且默认是二进制类型。
+
+因此需要转换：
+from pyspark.sql.functions import coldf = df.selectExpr(    "CAST(value AS STRING) AS json_str")
+
+
+
+这样就能获得普通字符串。
+
+四、把 Kafka JSON 转换为 Spark DataFrame
+现在我们正式开始写代码。
+
+假设 Kafka 收到的订单数据是：
+{"order_id":1001,"product":"手机","amount":3999,"city":"北京"}
+{"order_id":1002,"product":"电脑","amount":5999,"city":"上海"}
+{"order_id":1003,"product":"平板","amount":1999,"city":"深圳"}
+{"order_id":1004,"product":"手机","amount":3999,"city":"北京"}
+
+
+1. 定义 JSON 数据结构
+Spark 不知道 JSON 字符串里面有哪些字段，所以需要定义 Schema。
+from pyspark.sql.types import *schema = StructType([    StructField("order_id", LongType()),    StructField("product", StringType()),    StructField("amount", DoubleType()),    StructField("city", StringType())])
+
+
+
+这个 Schema 相当于告诉 Spark：
+- order_id 是订单编号。
+- product 是商品名称。
+- amount 是订单金额。
+- city 是城市。
+2. 使用 from_json 解析
+from pyspark.sql.functions import *orders = df.select(    from_json(        col("json_str"),        schema    ).alias("data")).select("data.*")
+
+
+
+现在得到的就是普通 DataFrame 结构：
+order_id	product	amount	city
+1001	手机	3999	北京
+1002	电脑	5999	上海
+1003	平板	1999	深圳
+1004	手机	3999	北京
+
+这里要理解一个重点：
+
+Kafka 负责传输消息，Spark 负责解析消息。
+
+Kafka 不会自动帮我们把 JSON 变成 DataFrame。
+
+五、实时过滤数据
+现在假设我们的电商系统有以下业务要求：
+- 只统计金额大于 1000 元的订单。
+- 过滤掉异常订单。
+- 只分析北京地区的订单。
+这和之前学习的 Spark DataFrame 过滤操作完全一样。
+
+例如：
+result = orders.filter(    col("amount") > 1000)
+
+
+
+或者：
+result = orders.filter(    (col("amount") > 1000) &    (col("city") == "北京"))
+
+
+
+区别是：
+
+以前处理的是已经存在的 DataFrame。
+
+现在处理的是不断产生新数据的流式 DataFrame。
+
+每当新的订单进入 Kafka，符合条件的数据就会进入后续计算。
+过滤流程
+Kafka 原始订单
+
+1001 手机 3999元 · 1002 电脑 5999元 · 1003 平板 1999元 · 1004 耳机 299元
+
+Spark Filter
+amount 大于 1000
+
+
+保留
+- 手机：3999元
+- 电脑：5999元
+- 平板：1999元
+  过滤
+- 耳机：299元
+
+
+
+六、实时聚合统计：本节课重点
+这是 Structured Streaming 最有价值的功能之一。
+
+假设我们希望实时统计每种商品的销售情况：
+商品	订单数量	销售总额
+手机	2	7998
+电脑	1	5999
+平板	1	1999
+
+使用之前学习的 DataFrame 聚合方法：
+result = orders.groupBy("product").agg(    count("*").alias("order_count"),    sum("amount").alias("total_amount"))
+
+
+
+你会发现：
+
+和之前 Spark SQL、DataFrame 的写法几乎一样！
+
+这正是 Structured Streaming 的设计思想：
+
+使用熟悉的 DataFrame API 处理不断到来的数据。
+
+但是这里有一个区别：流式聚合必须通过 writeStream 输出。
+1. 输出到控制台
+query = (    result.writeStream    .outputMode("complete")    .format("console")    .option("truncate", "false")    .start())query.awaitTermination()
+
+
+
+解释一下：
+参数	作用
+outputMode	输出模式
+complete	输出完整聚合结果
+format("console")	输出到控制台
+start()	启动流处理任务
+awaitTermination()	持续运行，等待任务结束
+
+2. 三种输出模式
+Structured Streaming 有三种重要输出模式：
+模式	含义	常见用途
+append	只输出新增的最终结果	明细数据
+update	只输出本批次发生变化的结果	实时统计
+complete	输出全部聚合结果	全量统计报表
+
+例如：
+
+Kafka 新收到一笔手机订单，金额 3999 元。
+
+原来的统计：
+商品	订单数	总金额
+手机	2	7998
+电脑	1	5999
+
+收到新订单后：
+商品	订单数	总金额
+手机	3	11997
+电脑	1	5999
+
+如果使用 complete，控制台会输出完整统计表。
+
+如果使用 update，只输出发生变化的手机统计结果。
+
+注意：append 不适合没有窗口边界的这种持续更新聚合，因为分组结果没有确定的最终完成时刻。
+
+七、进阶：实时窗口聚合
+现在我们升级一下业务需求。
+
+刚才统计的是从任务启动以来的累计销售额。
+
+但是电商平台还希望知道：
+
+最近每一分钟，各种商品卖了多少钱？
+
+例如：
+时间窗口	商品	销售额
+15:00～15:01	手机	12000
+15:00～15:01	电脑	8000
+15:01～15:02	手机	18000
+15:01～15:02	电脑	6000
+
+这就是窗口聚合（Window Aggregation）。
+1. 什么是窗口？
+假设 Kafka 持续产生订单：
+订单持续进入
+15:00:10
+
+15:00:25
+
+15:00:48
+
+15:01:12
+
+15:01:35
+
+15:02:08
+
+
+
+按照一分钟进行分组
+窗口1：15:00～15:01
+
+15:00:10、15:00:25、15:00:48
+
+窗口2：15:01～15:02
+
+15:01:12、15:01:35
+
+窗口3：15:02～15:03
+
+15:02:08
+
+
+这里有两个时间概念：
+- Event Time：事件时间，即订单实际产生的时间。
+- Processing Time：处理时间，即 Spark 实际处理这条订单的时间。
+实际业务中，推荐使用 Event Time，因为 Kafka 消息可能延迟到达 Spark。
+2. 增加订单时间字段
+修改之前的 Schema：
+schema = StructType([    StructField("order_id", LongType()),    StructField("product", StringType()),    StructField("amount", DoubleType()),    StructField("city", StringType()),    StructField("event_time", TimestampType())])
+
+
+
+Kafka 消息示例：
+{
+  "order_id":1001,
+  "product":"手机",
+  "amount":3999,
+  "city":"北京",
+  "event_time":"2026-11-12T15:00:10"
+}
+
+
+3. 使用 window 实现一分钟统计
+result = (    orders    .withWatermark("event_time", "2 minutes")    .groupBy(        window(col("event_time"), "1 minute"),        col("product")    )    .agg(        count("*").alias("order_count"),        sum("amount").alias("total_amount")    ))
+
+
+
+这段代码非常重要：
+代码	含义
+withWatermark	设置事件时间水位线
+2 minutes	允许一定程度的迟到数据
+window	创建时间窗口
+1 minute	每个窗口持续一分钟
+groupBy	按窗口和商品分组
+sum	计算销售总额
+
+这里的 Watermark 不是简单地等待两分钟再统计。
+
+它主要用于判断迟到数据的处理边界，并帮助 Spark 清理不再需要的窗口状态。
+
+然后输出：
+query = (    result.writeStream    .outputMode("append")    .format("console")    .option("truncate", "false")    .option("checkpointLocation",            "/data/spark/checkpoints/orders")    .start())query.awaitTermination()
+
+
+
+为什么这里使用 append？
+
+因为窗口在水位线确认可以关闭后，才会输出最终结果。与前面没有窗口边界的累计统计不同。
+
+八、实战：搭建 Kafka + Spark 实时订单分析系统
+前面讲了 API，现在我们把它们组合起来，完成一个可以实际运行的项目。
+本节核心实战
+1. 准备 Kafka Topic
+在 Kafka 所在节点创建订单 Topic：
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --create \
+  --topic orders \
+  --partitions 3 \
+  --replication-factor 2
+
+
+查看 Topic：
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --describe \
+  --topic orders
+
+
+这里使用三个 Partition，方便后面理解 Kafka 并行消费。
+
+注意：如果你的 Kafka Broker 实际部署数量不足 2 个，复制因子需要相应调整。
+2. 启动 Kafka Producer
+打开一个终端：
+kafka-console-producer.sh \
+  --bootstrap-server master:9092 \
+  --topic orders
+
+
+然后手动输入订单：
+{"order_id":1001,"product":"手机","amount":3999,"city":"北京"}
+{"order_id":1002,"product":"电脑","amount":5999,"city":"上海"}
+{"order_id":1003,"product":"平板","amount":1999,"city":"深圳"}
+{"order_id":1004,"product":"手机","amount":3999,"city":"北京"}
+{"order_id":1005,"product":"耳机","amount":299,"city":"上海"}
+
+
+现在 Kafka 已经开始接收订单了。
+3. 安装 Spark Kafka Connector
+这里有一个很容易踩坑的地方。
+
+Spark 本身不一定自带 Kafka 数据源连接器，需要额外加载对应版本的依赖。
+
+例如，如果使用 Spark 3.5.x、Scala 2.12：
+spark-submit \
+  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6 \
+  --version
+
+
+注意：
+- Spark 版本必须与 Connector 版本兼容。
+- Scala 二进制版本必须匹配。
+- 这里的 3.5.6 只是示例，应该替换为你实际安装的 Spark 版本。
+- 实际提交 Python 程序时，也要带上这个依赖。
+4. 编写完整实时处理程序
+在 master 创建文件：
+mkdir -p /opt/spark/streaming
+cd /opt/spark/streaming
+vi orders_stream.py
+
+
+写入以下代码：
+spark.sparkContext.setLogLevel("WARN")# 2. 定义订单 JSON Schemaschema = StructType([    StructField("order_id", LongType()),    StructField("product", StringType()),    StructField("amount", DoubleType()),    StructField("city", StringType())])# 3. 从 Kafka 读取数据kafka_df = (    spark.readStream    .format("kafka")    .option(        "kafka.bootstrap.servers",        "master:9092"    )    .option("subscribe", "orders")    .option("startingOffsets", "latest")    .load())# 4. 将 Kafka Value 转换成字符串json_df = kafka_df.select(    col("value").cast("string").alias("json_str"))# 5. 解析 JSONorders = json_df.select(    from_json(        col("json_str"),        schema    ).alias("data")).select("data.*")# 6. 过滤无效订单valid_orders = orders.filter(    col("order_id").isNotNull() &    col("product").isNotNull() &    col("amount").isNotNull() &    (col("amount") > 0))# 7. 按商品实时统计result = valid_orders.groupBy(    "product").agg(    count("*").alias("order_count"),    sum("amount").alias("total_amount"))# 8. 输出到控制台query = (    result.writeStream    .outputMode("complete")    .format("console")    .option("truncate", "false")    .option(        "checkpointLocation",        "/data/spark/checkpoints/orders"    )    .trigger(processingTime="5 seconds")    .start())# 9. 持续运行query.awaitTermination()
+
+
+
+5. 提交 Spark 任务
+假设 Spark Standalone Master 地址为：
+spark://master:7077
+
+
+执行：
+spark-submit \
+  --master spark://master:7077 \
+  --deploy-mode client \
+  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6 \
+  orders_stream.py
+
+
+如果你的 Spark 版本、Scala 版本不同，请替换对应 Connector 坐标。
+
+这里使用 client 模式，方便直接在 master 终端观察程序输出。
+6. 观察实时统计结果
+假设 Kafka Producer 输入：
+{"order_id":1001,"product":"手机","amount":3999,"city":"北京"}
+{"order_id":1002,"product":"电脑","amount":5999,"city":"上海"}
+{"order_id":1003,"product":"手机","amount":3999,"city":"北京"}
+
+
+Spark 控制台会输出类似结果：
+实时订单统计
+运行中
+
+商品	订单数量	销售总额
+手机	2	7998
+电脑	1	5999
+
+示意输出，实际结果由 Kafka 中的数据决定。
+现在你可以继续向 Kafka Producer 输入新订单。
+
+Spark 就会不断处理新订单，并更新统计结果。
+
+恭喜，你已经完成了一个 Kafka + Spark Structured Streaming 实时数据处理系统。
+
+九、企业实际应用：Checkpoint 与故障恢复
+前面的程序已经可以运行，但是企业项目还需要考虑一个问题：
+
+如果 Spark 程序突然崩溃，重新启动后怎么办？
+
+例如：
+1. Kafka 已经接收了 10000 条订单。
+2. Spark 已经处理到第 8000 条。
+3. Spark 所在服务器突然宕机。
+4. 服务器恢复后重新启动 Spark。
+我们希望 Spark 能够恢复之前的处理进度。
+
+这就涉及 Checkpoint。
+1. Checkpoint 是什么？
+Checkpoint 是 Spark 保存流处理进度和状态的重要机制。
+
+通常包括：
+- 已处理的数据源进度。
+- 流处理执行计划及批次信息。
+- 有状态计算所需的状态数据。
+例如：
+.option(    "checkpointLocation",    "/data/spark/checkpoints/orders")
+
+
+
+Spark 会在指定目录保存恢复所需要的信息。
+
+
+
+
+
+
+
+
+medium.com
+
+
+2. 为什么不能随便删除 Checkpoint？
+假设 Spark 已经处理了 8000 条数据。
+
+Checkpoint 记录了之前的进度。
+
+如果你删除 Checkpoint，再重新启动程序：
+rm -rf /data/spark/checkpoints/orders
+
+
+Spark 就可能失去原来的恢复进度。
+
+如果 startingOffsets 设置为 latest，新启动的查询可能从最新位置开始，而不是继续之前的位置。
+
+所以：
+
+生产环境不要随意删除正在使用的 Checkpoint 目录。
+
+还要注意，Checkpoint 并不意味着任何故障下都能保证端到端绝对不丢数据、不重复。实际效果还取决于数据源、输出 Sink、提交方式及其事务或幂等能力。
+
+十、本节课知识总结
+到这里，我们已经掌握了 Structured Streaming 的核心知识。
+知识点	作用
+readStream	创建流式数据源
+Kafka Source	从 Kafka 读取消息
+value	Kafka 消息内容
+from_json	JSON 转 DataFrame
+filter	实时过滤
+groupBy	实时分组
+window	时间窗口聚合
+withWatermark	处理迟到数据、管理状态
+writeStream	持续输出
+outputMode	控制输出模式
+trigger	控制处理触发间隔
+checkpoint	保存进度和恢复状态
+
+重点理解三个问题
+问题1：Structured Streaming 和 Kafka 是什么关系？
+
+Kafka 负责接收、存储和传输消息，Spark Structured Streaming 负责读取消息并进行计算。
+
+问题2：Structured Streaming 和 Spark SQL 有什么关系？
+
+Structured Streaming 是基于 Spark SQL 引擎构建的流处理 API，使用 DataFrame、SQL 等熟悉的方式处理连续数据。
+
+问题3：Spark Structured Streaming 是真正逐条处理数据吗？
+
+默认微批处理模式下，不是严格逐条执行，而是按照触发间隔处理数据批次。它也支持连续处理模式，但连续模式的算子支持和使用范围有所限制。
+十一、本节课实战作业
+建议你真正动手完成以下任务，而不是只看代码。
+第16课实战验收清单
+0/7 已完成
+
+
+
+[ ] 创建 Kafka Topic：orders
+[ ] 启动 Kafka Producer，手动发送 5 条订单
+[ ] 成功加载 Spark Kafka Connector
+[ ] 运行 orders_stream.py
+[ ] 观察 Spark 是否能够实时统计商品销售额
+[ ] 继续发送新订单，观察统计结果更新
+[ ] 停止 Spark，再使用原 Checkpoint 测试恢复
+
+十二、下一课学习目标
+第17课
+Apache Flink 实时流处理基础与集群部署
+核心学习内容：
+1. Flink 的架构与运行原理
+2. JobManager、TaskManager
+3. Flink Standalone 集群部署
+4. Flink DataStream API
+5. Flink 消费 Kafka 数据
+6. Flink 实时过滤、聚合
+7. Flink 与 Spark Structured Streaming 的区别
+
+
+
+
+
+
+
+
+hemantkgupta.com
+
+
+
+为什么下一课学习 Flink？
+
+因为你现在已经接触了两套重要的大数据计算框架：
+- Spark：既擅长批处理，也支持流处理。
+- Flink：以实时流处理为核心优势，也支持批处理场景。
+后面我们会把 Kafka + Spark + Flink 放在一起比较，理解企业为什么会同时使用这些技术。
+
+下一阶段还会把实时数据接入 HDFS、HBase，逐步形成完整的大数据平台。
+
+本节课先把 Kafka + Spark 跑通，下一课再进入 Flink。

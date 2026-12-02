@@ -1,0 +1,853 @@
+第7课：Spark Standalone 集群部署
+企业级大数据平台部署与运维课程 · Spark 集群实战
+
+本课重点：把上一课学习的 Spark 基础架构真正部署成一个可以运行分布式计算任务的集群。
+
+上一课我们学习了 Spark 的三个核心角色：
+- Driver：负责 Spark 应用程序的运行控制、任务拆分和调度。
+- Executor：负责真正执行计算任务。
+- Cluster Manager：负责管理集群资源，为应用程序分配计算资源。
+本课我们使用 Spark 自带的 Standalone 集群管理模式，不依赖 YARN，也不依赖 Kubernetes，直接在三台 Linux 主机上搭建 Spark 集群。
+一、本课学习目标
+完成本课后，你应该能够：
+1. 理解 Spark Standalone 集群架构。
+2. 理解 Master、Worker 的职责。
+3. 在三台 Linux 主机上部署 Spark。
+4. 配置 Master 和 Worker 节点。
+5. 启动、停止和管理 Spark 集群。
+6. 通过 Web UI 查看集群状态。
+7. 提交 Spark 任务并观察任务调度。
+8. 掌握 Spark 集群常见故障排查方法。
+二、Spark Standalone 集群架构
+Standalone 是 Spark 自带的集群资源管理器。
+
+它不需要额外部署 YARN，就可以完成集群资源管理和任务调度。
+1. 集群整体架构
+本次使用三台 Linux 主机：
+主机名	IP 地址	角色
+master	192.168.79.10	Spark Master
+worker1	192.168.79.11	Spark Worker
+worker2	192.168.79.12	Spark Worker
+
+
+
+
+
+
+
+
+
+docs.cloud.sdu.dk
+
+
+架构关系：
+                  用户提交 Spark 应用
+                         |
+                         v
+                  Spark Driver
+                         |
+                         v
+              +--------------------+
+              |    Spark Master    |
+              |  集群资源管理中心    |
+              +--------------------+
+                    /        \
+                   /          \
+                  v            v
+        +----------------+  +----------------+
+        |    Worker1     |  |    Worker2     |
+        | 192.168.79.11  |  | 192.168.79.12  |
+        |                |  |                |
+        |   Executor     |  |   Executor     |
+        |   Executor     |  |   Executor     |
+        +----------------+  +----------------+
+
+
+注意：这里的 Driver 不一定运行在 Master 上。实际部署时，我们可以让 Driver 运行在提交任务的客户端（Client 模式），也可以运行在集群 Worker 上（Cluster 模式）。
+2. Master 节点的作用
+Master 是 Spark Standalone 的资源管理中心。
+
+主要负责：
+- 管理 Worker 节点。
+- 记录各 Worker 的 CPU、内存资源。
+- 接收应用程序的资源申请。
+- 为应用程序分配 Executor。
+- 监控 Worker 和应用程序的运行状态。
+注意：Master 不直接执行 Spark 的数据计算任务。
+3. Worker 节点的作用
+Worker 是计算资源提供者。
+
+主要负责：
+- 向 Master 注册。
+- 汇报 CPU 和内存资源。
+- 根据 Master 的调度启动 Executor。
+- 管理本节点上的 Executor 进程。
+真正执行 Spark 计算任务的是 Executor，而不是 Worker 本身。
+4. Master、Worker、Driver、Executor 的关系
+组件	主要职责
+Master	集群资源管理
+Worker	提供计算资源
+Driver	应用程序控制和任务调度
+Executor	执行计算任务、缓存数据
+
+这里特别强调：
+
+Master 负责集群级别的资源分配，Driver 负责应用程序内部的计算任务调度。
+
+两者不是同一个调度器。
+三、部署前的环境准备
+本次采用上一课确定的版本方案：
+软件	版本	用途
+Rocky Linux	9.x	操作系统
+JDK	17	Java 运行环境
+Hadoop	使用现有集群版本	HDFS 数据访问
+Spark	4.3.0	分布式计算
+Scala	2.13	Spark 编译运行环境
+部署模式	Standalone	Spark 自带集群管理模式
+
+安装目录统一为：
+/opt/spark
+
+
+1. 检查三台机器的主机名
+三台机器分别执行：
+hostname
+hostname -I
+
+
+预期结果：
+master    192.168.79.10
+worker1   192.168.79.11
+worker2   192.168.79.12
+
+
+检查三台机器的 /etc/hosts，都添加：
+cat >> /etc/hosts <<'EOF'
+192.168.79.10 master
+192.168.79.11 worker1
+192.168.79.12 worker2
+EOF
+
+
+测试：
+ping -c 3 master
+ping -c 3 worker1
+ping -c 3 worker2
+
+
+2. 检查 Java 环境
+三台机器分别执行：
+java -version
+
+
+要求使用 JDK 17。
+
+检查环境变量：
+echo $JAVA_HOME
+
+
+例如：
+/usr/lib/jvm/java-17-openjdk
+
+
+如果没有设置，在 /etc/profile 中添加：
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+export PATH=$JAVA_HOME/bin:$PATH
+
+
+然后执行：
+source /etc/profile
+
+
+注意：这里的 JAVA_HOME 必须根据你实际安装的 JDK 路径调整。
+3. 检查 Hadoop 环境
+三台机器执行：
+hadoop version
+
+
+检查：
+echo $HADOOP_HOME
+echo $HADOOP_CONF_DIR
+
+
+Spark 需要能够读取 Hadoop 的配置文件，才能访问 HDFS。
+
+例如：
+HADOOP_HOME=/opt/hadoop
+HADOOP_CONF_DIR=/opt/hadoop/etc/hadoop
+
+
+这里使用你现有 Hadoop 集群的实际安装路径，不要为了 Spark 再安装一套 Hadoop。
+4. 配置 SSH 免密登录
+Spark 的集群启动脚本需要通过 SSH 在各节点启动服务。
+
+在 master 执行：
+ssh-keygen -t ed25519
+
+
+一路回车。
+
+分发公钥：
+ssh-copy-id root@master
+ssh-copy-id root@worker1
+ssh-copy-id root@worker2
+
+
+分别测试：
+ssh master hostname
+ssh worker1 hostname
+ssh worker2 hostname
+
+
+如果可以直接返回主机名，而不需要输入密码，就说明免密登录成功。
+四、下载并安装 Spark
+1. 下载 Spark 安装包
+我们使用：
+spark-4.3.0-bin-hadoop3.tgz
+
+
+这是包含 Hadoop 3 相关支持的预编译发行包。
+
+可以从 Apache Spark 官方下载页面获取：
+Apache Spark 官方下载页面下载完成后，将安装包放到 master 的 /opt 目录。
+
+假设文件名为：
+/opt/spark-4.3.0-bin-hadoop3.tgz
+
+
+2. 解压安装
+在 master 执行：
+cd /opt
+
+tar -zxvf spark-4.3.0-bin-hadoop3.tgz
+
+mv spark-4.3.0-bin-hadoop3 spark
+
+
+查看目录：
+ls /opt/spark
+
+
+主要目录：
+/opt/spark/
+├── bin/          # Spark 客户端命令
+├── conf/         # 配置文件
+├── examples/     # 示例程序
+├── jars/         # Spark 运行依赖
+├── kubernetes/   # Kubernetes 相关资源
+├── python/       # PySpark
+├── sbin/         # 集群启动停止脚本
+└── yarn/         # YARN 相关资源
+
+
+3. 配置环境变量
+三台机器都需要配置。
+
+编辑：
+vim /etc/profile
+
+
+添加：
+export SPARK_HOME=/opt/spark
+export PATH=$SPARK_HOME/bin:$SPARK_HOME/sbin:$PATH
+
+
+加载：
+source /etc/profile
+
+
+验证：
+spark-submit --version
+
+
+看到 Spark 4.3.0 相关版本信息，说明客户端命令可用。
+4. 分发 Spark 到其他节点
+在 master 执行：
+scp -r /opt/spark root@worker1:/opt/
+scp -r /opt/spark root@worker2:/opt/
+
+
+然后在 worker1、worker2 分别执行环境变量配置。
+
+检查：
+ls /opt/spark
+spark-submit --version
+
+
+至此，三台机器都安装好了 Spark。
+五、配置 Spark Standalone 集群
+这是本课最重要的操作部分。
+
+Spark 的主要配置文件位于：
+/opt/spark/conf/
+
+
+1. 配置 spark-env.sh
+进入 master：
+cd /opt/spark/conf
+
+cp spark-env.sh.template spark-env.sh
+
+
+编辑：
+vim spark-env.sh
+
+
+添加：
+# Java 环境
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+
+# Spark 安装目录
+export SPARK_HOME=/opt/spark
+
+# Master 地址
+export SPARK_MASTER_HOST=192.168.79.10
+
+# Master 通信端口
+export SPARK_MASTER_PORT=7077
+
+# Master Web UI 端口
+export SPARK_MASTER_WEBUI_PORT=8080
+
+# Worker 可使用的 CPU 核心数
+export SPARK_WORKER_CORES=2
+
+# Worker 可使用的内存
+export SPARK_WORKER_MEMORY=2g
+
+
+这里的 CPU 和内存是实验示例值。
+
+需要根据每台虚拟机实际分配的资源调整，特别是 master 同时运行 Master 和 Worker 时，不能把全部内存都分配给 Executor。
+
+将配置同步到其他节点：
+scp /opt/spark/conf/spark-env.sh root@worker1:/opt/spark/conf/
+scp /opt/spark/conf/spark-env.sh root@worker2:/opt/spark/conf/
+
+
+2. 配置 workers 文件
+Spark 使用 workers 文件记录需要启动 Worker 服务的主机。
+
+在 master 执行：
+cd /opt/spark/conf
+
+cp workers.template workers
+
+
+编辑：
+vim workers
+
+
+内容：
+master
+worker1
+worker2
+
+
+注意：
+- master 上既运行 Master，也运行 Worker。
+- worker1 上运行 Worker。
+- worker2 上运行 Worker。
+这样总共会有一个 Master 和三个 Worker。
+3. 配置 spark-defaults.conf
+执行：
+cp spark-defaults.conf.template spark-defaults.conf
+
+
+编辑：
+vim spark-defaults.conf
+
+
+添加：
+spark.master                     spark://master:7077
+spark.eventLog.enabled           false
+spark.serializer                 org.apache.spark.serializer.JavaSerializer
+spark.executor.cores             2
+spark.executor.memory            1g
+
+
+说明：
+参数	作用
+spark.master	指定 Spark Master
+spark.eventLog.enabled	是否开启事件日志
+spark.serializer	指定序列化方式
+spark.executor.cores	每个 Executor 使用的 CPU 核心
+spark.executor.memory	每个 Executor 使用的内存
+
+这里先关闭事件日志，后续学习 Spark History Server 时再配置。
+4. 配置文件最终结构
+/opt/spark/conf/
+├── spark-env.sh
+├── workers
+├── spark-defaults.conf
+├── log4j2.properties
+└── metrics.properties
+
+
+三个配置文件的作用：
+- spark-env.sh：配置 Spark 环境和节点参数。
+- workers：指定集群 Worker 主机。
+- spark-defaults.conf：配置 Spark 应用程序默认参数。
+六、启动 Spark 集群
+1. 启动集群
+在 master 执行：
+cd /opt/spark
+
+./sbin/start-all.sh
+
+
+这个命令会：
+1. 启动 Spark Master。
+2. 通过 SSH 连接 workers 文件中的主机。
+3. 在 master、worker1、worker2 启动 Worker。
+注意：start-all.sh 是 Spark 的集群管理脚本，不是 Hadoop 的 start-all.sh。
+2. 查看进程
+三台机器分别执行：
+jps
+
+
+预期：
+master（192.168.79.10）
+Master
+Worker
+Jps
+
+
+
+worker1（192.168.79.11）
+Worker
+Jps
+
+
+
+worker2（192.168.79.12）
+Worker
+Jps
+
+
+
+这里需要区分：
+- Master：集群资源管理服务。
+- Worker：集群工作节点服务。
+- Executor：提交 Spark 应用后才会按需启动。
+所以刚启动集群时，没有 Executor 是正常的。
+3. 查看 Spark Web UI
+Spark Master Web UI
+8080
+
+http://192.168.79.10:8080
+集群管理页面
+打开 Master Web UI 
+Worker Web UI
+- master：http://192.168.79.10:8081
+- worker1：http://192.168.79.11:8081
+- worker2：http://192.168.79.12:8081
+
+
+
+
+
+
+
+
+
+developer.aliyun.com
+
+
+Master 页面重点观察：
+页面字段	含义
+Workers	Worker 节点数量
+Cores	集群总 CPU 核心数
+Memory	集群总内存
+Applications	当前运行的应用
+Drivers	当前运行的 Driver
+Status	Worker 在线状态
+
+正常情况下，Workers 应显示 3 个节点。
+4. 验证集群资源
+可以直接访问 Master Web UI，也可以使用：
+curl http://master:8080/json/
+
+
+返回集群 JSON 信息。
+
+重点查看：
+- workers 数量。
+- cores 总数。
+- memory 总量。
+- alive 状态。
+到这里，Spark Standalone 集群就部署完成了。
+七、提交 Spark 任务，验证分布式计算
+前面只是启动了集群，现在我们真正提交一个计算任务，观察 Master 如何分配资源、Worker 如何启动 Executor。
+1. 使用 Spark 自带的 Pi 示例程序
+Spark 自带了一些测试程序，安装包中就有，不需要自己编写代码。
+
+在 master 执行：
+cd /opt/spark
+
+./bin/spark-submit \
+  --master spark://master:7077 \
+  --deploy-mode client \
+  --class org.apache.spark.examples.SparkPi \
+  --total-executor-cores 4 \
+  --executor-cores 2 \
+  --executor-memory 1g \
+  ./examples/jars/spark-examples_2.13-4.3.0.jar \
+  100
+
+
+参数说明：
+参数	说明
+--master	指定 Spark Master 地址
+--deploy-mode client	Driver 在提交任务的客户端运行
+--class	指定 Java/Scala 主类
+--total-executor-cores	整个应用最多使用 4 个 Executor 核心
+--executor-cores	每个 Executor 使用 2 个核心
+--executor-memory	每个 Executor 使用 1GB 内存
+100	Pi 计算任务的并行分片数量
+
+正常情况下，程序会运行并输出类似：
+Pi is roughly 3.141xxx
+
+
+说明 Spark 已经成功执行分布式计算任务。
+
+注意：这里的示例 JAR 名称使用的是 Spark 4.3.0、Scala 2.13 对应的包名。如果你的发行包中实际文件名不同，以 ls /opt/spark/examples/jars/ 的结果为准。
+2. 观察 Executor 的启动
+提交任务时，另外打开一个终端，在三台机器执行：
+jps
+
+
+你会发现部分 Worker 节点多出了：
+CoarseGrainedExecutorBackend
+
+
+这就是 Spark Executor 的 Java 进程。
+
+例如：
+[root@worker1 ~]# jps
+
+Worker
+CoarseGrainedExecutorBackend
+Jps
+
+
+它说明：
+- Worker 已经向 Master 注册。
+- Driver 已经向集群申请计算资源。
+- Worker 根据资源分配启动 Executor。
+- Executor 开始执行计算任务。
+任务完成后，Executor 通常会退出。
+3. 通过 Web UI 观察任务调度
+重新打开：
+
+http://192.168.79.10:8080
+
+当任务运行时，可以看到：
+- Applications：出现当前 Spark 应用。
+- Cores：显示已经分配的 CPU 核心。
+- Memory：显示已使用内存。
+- Executors：可以查看 Executor 的运行状态。
+
+
+
+
+
+
+
+
+downloads.apache.org
+
+
+点击应用程序 ID，还可以进一步观察应用程序的执行情况。
+
+这一步非常重要：以后排查 Spark 集群资源不足、Executor 启动失败、任务执行缓慢等问题，都需要熟悉 Web UI。
+八、Spark 的两种任务部署模式
+前面使用的是 Client 模式，企业中还经常使用 Cluster 模式。
+1. Client 模式
+
+
+
+
+
+
+
+
+readmedium.com
+
+
+架构：
+提交任务的客户端（master）
+        |
+        +---- Driver
+                 |
+                 v
+             Master
+              /   \
+             v     v
+         Worker1  Worker2
+             |      |
+          Executor Executor
+
+
+特点：
+- Driver 在提交任务的客户端运行。
+- 适合开发调试。
+- 可以直接查看 Driver 日志。
+- 客户端退出或故障可能导致应用受到影响。
+2. Cluster 模式
+
+
+
+
+
+
+
+
+medium.com
+
+
+架构：
+提交任务的客户端
+        |
+        v
+      Master
+        |
+        v
+      Worker1
+        |
+      Driver
+        |
+        +----------+
+        |          |
+        v          v
+    Executor1  Executor2
+        |
+      Worker2
+
+
+特点：
+- Driver 由集群中的 Worker 启动。
+- 客户端提交成功后可以退出。
+- 更适合长期运行的批处理任务。
+- Driver 日志需要通过集群日志或 Web UI 排查。
+例如：
+spark-submit \
+  --master spark://master:7077 \
+  --deploy-mode cluster \
+  --class com.example.SparkApplication \
+  your-application.jar
+
+
+注意：这里的 your-application.jar 是企业自己的应用程序，不是前面的 Pi 示例。Spark Standalone 的 Cluster 模式适用于 Java/Scala 应用，不能直接用来提交 Python 应用。
+
+两种模式的核心区别：Driver 到底运行在哪里。
+九、Spark Standalone 任务调度原理
+这一部分是本课的重点知识。
+
+假设我们提交一个 Spark 应用，执行一个包含大量数据的计算任务。
+
+整个过程可以分为以下几个阶段：
+Spark 任务执行流程
+1. 提交应用程序
+   
+   用户通过 spark-submit 向 Spark Master 提交任务。
+2. 申请集群资源
+   
+   Driver 向 Master 申请 Executor 所需的 CPU、内存资源。
+3. 分配 Worker
+   
+   Master 根据 Worker 的可用资源，选择合适的节点启动 Executor。
+4. 启动 Executor
+   
+   Worker 创建 Executor 进程，并向 Driver 注册。
+5. 划分计算任务
+   
+   Driver 将 Spark 作业划分为 Stage，再进一步划分为 Task。
+6. 执行计算
+   
+   Driver 将 Task 分发给 Executor，Executor 并行处理数据。
+7. 返回计算结果
+   
+   Executor 汇报任务执行状态和结果，Driver 汇总处理。
+
+1. Master 如何分配资源？
+假设三台机器的 Worker 配置如下：
+Worker	CPU	内存
+master	2 Core	2GB
+worker1	2 Core	2GB
+worker2	2 Core	2GB
+合计	6 Core	6GB
+
+如果提交一个任务：
+--total-executor-cores 4
+--executor-cores 2
+--executor-memory 1g
+
+
+理论上可以启动两个 Executor：
+Spark Master
+     |
+     +---- Worker1
+     |       |
+     |       +---- Executor 1
+     |              2 Core / 1GB
+     |
+     +---- Worker2
+             |
+             +---- Executor 2
+                    2 Core / 1GB
+
+
+注意：这是便于理解的资源分配示意，不代表 Master 一定优先选择 Worker1、Worker2。实际分配还受到 Worker 可用资源、已有应用、调度策略等因素影响。
+2. Stage、Task 又是什么？
+这里再区分三个概念：
+名称	含义
+Job	一次 Spark 作业
+Stage	Job 根据 Shuffle 等依赖关系划分的执行阶段
+Task	Stage 中实际执行的最小计算任务单元
+
+例如：
+Spark Application
+       |
+       v
+      Job
+       |
+       +---------+
+       |         |
+       v         v
+    Stage 0   Stage 1
+       |         |
+       v         v
+    Task 0    Task 0
+    Task 1    Task 1
+    Task 2    Task 2
+
+
+一个 Stage 可以包含多个 Task，这些 Task 可以分配给不同 Executor 并行执行。
+
+要记住：
+
+Master 不负责划分 Job、Stage、Task，这些工作主要由 Driver 中的 Spark 调度组件完成。
+
+Master 管的是集群资源，而 Driver 管的是应用内部的计算任务。
+十、Spark 集群常用运维命令
+本课需要掌握以下命令。
+1. 启动集群
+/opt/spark/sbin/start-all.sh
+
+
+2. 单独启动 Master
+/opt/spark/sbin/start-master.sh
+
+
+3. 单独启动 Worker
+/opt/spark/sbin/start-worker.sh spark://master:7077
+
+
+4. 停止整个集群
+在 master 执行：
+/opt/spark/sbin/stop-all.sh
+
+
+5. 单独停止 Master
+/opt/spark/sbin/stop-master.sh
+
+
+6. 单独停止 Worker
+/opt/spark/sbin/stop-worker.sh
+
+
+7. 查看 Java 进程
+jps
+
+
+8. 查看端口
+ss -lntp | grep -E '7077|8080|8081'
+
+
+9. 查看 Spark 日志
+ls -lh /opt/spark/logs/
+
+
+实时查看日志：
+tail -f /opt/spark/logs/spark-root-org.apache.spark.deploy.master.Master-1-master.out
+
+
+实际日志文件名称可能因主机名、用户和启动实例不同而有所变化，可以先通过 ls 查看。
+十一、常见故障排查
+故障现象	常见原因	排查方向
+Worker 注册失败	Master 地址或网络错误	检查 hosts、7077 端口
+Worker 无法启动	Java 环境错误	检查 JAVA_HOME
+SSH 启动失败	SSH 免密配置错误	检查 ssh root@worker1
+Executor 启动失败	CPU 或内存资源不足	查看 Worker UI 和日志
+Spark 应用提交失败	Master URL 配置错误	检查 spark.master
+Web UI 无法访问	端口或网络问题	检查 8080、8081
+找不到 Spark 类	JAR 或依赖问题	检查应用依赖和版本
+
+特别注意两个问题：
+
+问题一：Worker 显示 ALIVE，但没有 Executor。
+
+这不一定是故障。只启动了集群，没有提交计算任务时，本来就可能没有 Executor。
+
+问题二：Master 挂掉后，Worker 还能不能工作？
+
+Worker 进程可能仍然存在，但 Master 无法继续正常提供集群资源调度。当前我们部署的是单 Master 架构，Master 是单点故障。
+
+后续企业级部署需要考虑 Master 高可用。
+十二、本课实战验收
+现在轮到你自己动手操作。
+
+建议按照以下顺序完成实验，不要只看教程。
+第7课实验完成情况
+0/11
+
+
+
+[ ] 三台 Linux 主机之间可以通过主机名互相通信
+[ ] 三台机器均安装 Spark 4.3.0
+[ ] 三台机器均配置 JDK 17 和 Spark 环境变量
+[ ] master 配置 spark-env.sh
+[ ] master 配置 workers 文件
+[ ] master 配置 spark-defaults.conf
+[ ] 成功启动 Spark Master 和三个 Worker
+[ ] Master Web UI 显示三个 ALIVE Worker
+[ ] 成功提交 SparkPi 计算任务
+[ ] 观察到 Executor 启动和任务执行
+[ ] 成功停止整个 Spark 集群
+重置验收清单
+本课知识问答
+请尝试回答下面五个问题：
+1. Spark Standalone 中 Master 和 Worker 分别负责什么？
+2. Executor 是由谁启动的？
+3. Driver 和 Master 的任务调度职责有什么区别？
+4. Spark Client 模式和 Cluster 模式有什么区别？
+5. 一个 Job、Stage、Task 三者之间是什么关系？
+如果这些问题都能够回答出来，并且成功运行 SparkPi，说明你已经掌握了 Spark Standalone 集群部署的基础知识。
+十三、第8课课程目标
+下一课
+ 第8课：Spark on YARN 集群部署与资源调度
+
+下一课我们将把 Spark 与前面部署的 Hadoop YARN 集群结合起来。
+
+主要学习内容：
+序号	学习内容
+1	Spark on YARN 架构
+2	YARN Client 模式与 Cluster 模式
+3	Spark 与 Hadoop 环境整合
+4	配置 Spark 使用 YARN
+5	ResourceManager 资源调度
+6	NodeManager 与 Executor
+7	提交 Spark on YARN 任务
+8	YARN Web UI 查看 Spark 应用
+9	Spark on YARN 故障排查
+10	对比 Standalone 与 YARN
+
+下一课的核心目标是：
+
+让 Spark 不再使用自己的 Standalone 资源管理器，而是使用已经部署好的 Hadoop YARN 来管理计算资源。
+
+这样你就能理解企业为什么会让 Hadoop HDFS 负责数据存储、YARN 负责资源调度、Spark 负责分布式计算。
+
+本课最终验收标准： 三台机器全部正常运行，Master 能看到三个 Worker，SparkPi 能成功完成计算。这才算真正完成 Spark Standalone 集群部署。

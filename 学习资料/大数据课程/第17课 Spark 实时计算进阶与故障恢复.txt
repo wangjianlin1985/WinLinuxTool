@@ -1,0 +1,670 @@
+第17课：Spark 实时计算进阶与故障恢复
+Spark Structured Streaming 进阶
+ 实战课程
+
+
+本节课我们继续上一课的 Structured Streaming，重点学习企业级实时计算中非常重要的五个知识点：
+1. Window（窗口计算）：按照时间段统计实时数据。
+2. Watermark（水位线）：处理延迟到达的数据。
+3. Checkpoint（检查点）：保存任务运行进度，故障后恢复。
+4. Exactly-once（精确一次语义）：尽可能保证数据不丢失、不重复处理。
+5. 故障恢复实战：模拟 Spark 任务中断、重启和数据恢复。
+学完这节课，你应该能够理解：为什么企业实时计算系统不能简单地把 Kafka 数据读出来，然后执行一个 groupBy 就结束了。
+
+一、先理解企业实时计算中的问题
+假设我们正在开发一个电商实时订单统计系统。
+
+Kafka 不断接收订单数据：
+订单时间	订单金额
+10:00:05	100
+10:00:20	200
+10:00:45	150
+10:01:10	300
+10:01:35	250
+10:02:10	400
+
+我们希望实现：
+- 每分钟统计订单数量。
+- 每分钟统计销售总额。
+- 迟到的订单也能够参与统计。
+- Spark 意外退出后，重新启动能够恢复计算。
+- 避免订单重复统计。
+这里就涉及本节课的核心技术。
+1. 普通实时计算有什么问题？
+例如上一课我们使用：
+result = df.groupBy("product_id").count()
+
+
+
+这可以统计不同商品的订单数量。
+
+但是，如果我们希望统计：
+- 10:00～10:01 的销售额。
+- 10:01～10:02 的销售额。
+- 10:02～10:03 的销售额。
+就需要引入时间窗口 Window。
+
+而如果一笔 10:00 的订单在 10:03 才到达 Kafka，又该怎么处理？
+
+这就需要 Watermark。
+
+如果 Spark 在计算到一半时突然宕机，重启之后如何知道已经处理到哪里？
+
+这就需要 Checkpoint。
+
+二、Window：时间窗口计算
+1. 什么是 Window？
+Window 就是把连续不断的实时数据，按照时间划分成一个个窗口，然后对每个窗口的数据进行统计。
+
+例如：
+每分钟一个统计窗口
+窗口 1
+
+10:00:00 ～ 10:01:00
+
+订单 3 笔，金额 450 元
+
+窗口 2
+
+10:01:00 ～ 10:02:00
+
+订单 2 笔，金额 550 元
+
+窗口 3
+
+10:02:00 ～ 10:03:00
+
+订单 1 笔，金额 400 元
+
+以上是按照订单事件时间划分的窗口统计示意。
+Spark Structured Streaming 常用三种窗口。
+2. Tumbling Window（滚动窗口）
+滚动窗口具有以下特点：
+- 每个窗口长度固定。
+- 窗口之间没有重叠。
+- 每条数据只属于一个窗口。
+例如每分钟统计一次：
+10:00:00 ───── 10:01:00
+10:01:00 ───── 10:02:00
+10:02:00 ───── 10:03:00
+
+
+适合：
+- 每分钟订单统计。
+- 每小时销售额统计。
+- 每天访问量统计。
+3. Sliding Window（滑动窗口）
+滑动窗口具有以下特点：
+- 窗口之间可以重叠。
+- 每隔一段时间重新计算一次。
+- 一条数据可能属于多个窗口。
+例如窗口长度 10 分钟，每 5 分钟滑动一次：
+窗口1：10:00 ───── 10:10
+窗口2：      10:05 ───── 10:15
+窗口3：             10:10 ───── 10:20
+
+
+适合：
+- 最近 10 分钟销售额。
+- 最近 5 分钟访问量。
+- 实时监控最近一段时间的系统指标。
+4. Session Window（会话窗口）
+会话窗口根据数据之间的时间间隔划分。
+
+例如：
+
+某用户连续访问网站：
+10:00:00 访问首页
+10:00:10 浏览商品
+10:00:30 加入购物车
+
+             空闲超过 5 分钟
+
+10:06:00 再次访问首页
+10:06:20 浏览商品
+
+
+可以将其划分为两个会话。
+
+适合：
+- 用户行为分析。
+- 用户访问会话统计。
+- 网站用户活跃度分析。
+
+三、Window 实战：每分钟统计订单
+接下来我们编写一个 Spark Structured Streaming 程序。
+
+假设 Kafka 中的订单消息是 JSON：
+{
+  "order_id": "1001",
+  "product_id": "P001",
+  "amount": 199.00,
+  "event_time": "2026-11-12 10:00:05"
+}
+
+
+这里我们使用 Python、PySpark 编写。
+1. 完整程序
+文件名：window_orders.py
+spark = SparkSession.builder \    .appName("WindowOrders") \    .getOrCreate()spark.sparkContext.setLogLevel("WARN")# 1. 定义订单 JSON 结构schema = StructType([    StructField("order_id", StringType()),    StructField("product_id", StringType()),    StructField("amount", DoubleType()),    StructField("event_time", StringType())])# 2. 从 Kafka 读取数据df = spark.readStream \    .format("kafka") \    .option("kafka.bootstrap.servers", "master:9092") \    .option("subscribe", "orders") \    .option("startingOffsets", "latest") \    .load()# 3. 解析 JSONorders = df.select(    from_json(        col("value").cast("string"),        schema    ).alias("data")).select("data.*")# 4. 转换事件时间orders = orders.withColumn(    "event_time",    to_timestamp("event_time"))# 5. 按一分钟窗口统计result = orders.groupBy(    window(col("event_time"), "1 minute")).agg(    count("*").alias("order_count"),    sum("amount").alias("total_amount"))# 6. 输出结果query = result.writeStream \    .outputMode("append") \    .format("console") \    .option("truncate", "false") \    .start()query.awaitTermination()
+
+
+
+这里最重要的是：
+window(col("event_time"), "1 minute")
+
+
+
+它表示按照 event_time 事件时间，每分钟划分一个统计窗口。
+
+注意：这里使用的是事件时间，而不是 Spark 收到数据的时间。
+5. Window 参数怎么理解？
+window(timeColumn, windowDuration, slideDuration)
+
+
+
+参数	说明
+timeColumn	时间字段
+windowDuration	窗口长度
+slideDuration	窗口滑动间隔
+
+示例：
+# 每分钟统计一次window(col("event_time"), "1 minute")# 每10分钟统计一次window(col("event_time"), "10 minutes")# 最近10分钟，每5分钟滑动一次window(    col("event_time"),    "10 minutes",    "5 minutes")
+
+
+
+如果不指定 slideDuration，默认就是滚动窗口。
+
+四、Watermark：解决数据延迟问题
+这是本节非常重要的知识点。
+1. 为什么需要 Watermark？
+假设 Kafka 中的订单按照正常顺序到达：
+10:00:05
+10:00:20
+10:00:40
+10:01:10
+10:01:30
+
+
+但是实际生产环境可能出现网络延迟、消息积压、生产者重试等问题。
+
+例如：
+10:00:05
+10:00:20
+10:01:10
+10:01:30
+10:00:40  ← 迟到的数据
+
+
+注意，10:00:40 的订单最后才到达。
+
+如果 Spark 已经完成 10:00～10:01 窗口的计算，那么这条订单还能不能参与统计？
+
+这就是 Watermark 要解决的问题。
+2. 什么是 Watermark？
+Watermark 可以理解为 Spark 对迟到数据设置的一个处理时间界限。
+
+例如：
+.withWatermark("event_time", "2 minutes")
+
+
+
+意思是允许数据最多延迟约 2 分钟参与相关窗口计算。
+
+假设 Spark 观察到的最大事件时间已经达到：
+10:05:00
+
+
+设置 2 分钟 Watermark 后：
+Watermark = 10:03:00
+
+
+Watermark 时间线示意
+10:00
+
+10:03
+
+10:05
+
+
+
+
+
+较早的事件时间
+
+允许迟到的时间范围
+
+示意：实际窗口状态何时清理，取决于窗口结束时间和 Watermark 推进情况。
+
+需要注意：
+- Watermark 不是等待 2 分钟再处理数据。
+- 不是保证所有迟到 2 分钟以内的数据一定被处理。
+- 超过 Watermark 的数据可能被丢弃。
+- Watermark 主要帮助 Spark 清理已经不再需要的窗口状态。
+3. 加入 Watermark
+修改刚才的订单程序：
+result = orders \    .withWatermark("event_time", "2 minutes") \    .groupBy(        window(col("event_time"), "1 minute")    ) \    .agg(        count("*").alias("order_count"),        sum("amount").alias("total_amount")    )
+
+
+
+就增加了一行：
+.withWatermark("event_time", "2 minutes")
+
+
+
+这样 Spark 就可以按照事件时间和 Watermark 管理窗口状态。
+4. Watermark 与 Window 的关系
+技术	解决的问题
+Window	把数据按照时间划分
+Watermark	处理迟到数据，清理过期状态
+
+两者通常配合使用。
+
+五、Checkpoint：实时任务故障恢复
+接下来学习企业生产环境非常重要的功能。
+1. 为什么需要 Checkpoint？
+假设 Spark 正在处理 Kafka 中的订单：
+Kafka
+  |
+  v
+Spark Streaming
+  |
+  v
+实时统计订单
+  |
+  v
+输出结果
+
+
+已经处理了 100 万条订单。
+
+突然：
+- Spark 进程被杀死。
+- Linux 服务器重启。
+- Worker 节点故障。
+- Driver 异常退出。
+重新启动之后，Spark 怎么知道之前处理到哪条消息？
+
+如果没有正确配置恢复机制，可能出现：
+- 从头开始处理。
+- 漏掉部分消息。
+- 重复处理消息。
+- 聚合状态丢失。
+Checkpoint 就是为了解决这个问题。
+2. Checkpoint 保存什么？
+Checkpoint 会保存 Structured Streaming 查询恢复所需的信息，例如：
+内容	作用
+Offset Log	记录各批次的输入数据偏移量
+Commit Log	记录已完成批次
+State Store	保存有状态计算的状态
+Metadata	保存查询恢复所需的元数据
+
+可以将它理解为 Spark 实时任务的恢复档案。
+3. Checkpoint 目录结构
+假设我们配置：
+.option(    "checkpointLocation",    "/data/spark/checkpoints/orders")
+
+
+
+Spark 会自动维护类似下面的目录：
+/data/spark/checkpoints/orders/
+│
+├── metadata
+├── offsets/
+│   ├── 0
+│   ├── 1
+│   ├── 2
+│   └── 3
+│
+├── commits/
+│   ├── 0
+│   ├── 1
+│   ├── 2
+│   └── 3
+│
+└── state/
+    └── ...
+
+
+这些目录和文件由 Spark 自动维护，不要手动修改。
+
+注意：实际目录结构会随 Spark 版本、查询算子及状态存储配置而有所不同。
+4. 配置 Checkpoint
+修改程序最后的输出部分：
+query = result.writeStream \    .outputMode("append") \    .format("console") \    .option("truncate", "false") \    .option(        "checkpointLocation",        "/data/spark/checkpoints/orders"    ) \    .start()query.awaitTermination()
+
+
+
+关键参数：
+.option(    "checkpointLocation",    "/data/spark/checkpoints/orders")
+
+
+
+这就启用了查询的 Checkpoint。
+
+生产环境注意： Checkpoint 必须放在可靠、持久化、故障后仍然可访问的存储上。不能简单依赖某个临时目录，否则机器损坏后恢复档案也可能丢失。
+
+例如可以考虑 HDFS：
+.option(    "checkpointLocation",    "hdfs://master:9000/spark/checkpoints/orders")
+
+
+
+这里假设你的 HDFS NameNode 地址是 master:9000，需要根据实际 Hadoop 配置调整。
+
+六、Exactly-once：精确一次语义
+这是本节最容易混淆，也是企业开发中非常重要的知识点。
+1. 什么是 Exactly-once？
+假设 Kafka 中有一条订单：
+{
+  "order_id": "1001",
+  "amount": 199.00
+}
+
+
+Spark 读取之后，对订单进行统计：
+订单金额 = 199 元
+
+
+但是在 Spark 将结果写入数据库的过程中，发生了故障。
+
+这时候可能出现两种问题。
+
+情况一：重复计算
+
+Spark 重启后重新读取订单，又执行了一次：
+第一次：199 元
+第二次：199 元
+最终：398 元
+
+
+订单被重复统计。
+
+情况二：数据丢失
+
+Spark 已经记录订单处理完成，但是结果还没有真正写入数据库。
+
+重启后 Spark 跳过了这条订单：
+应该：199 元
+实际：0 元
+
+
+这就是数据丢失。
+
+Exactly-once 就是希望每条数据对最终业务结果只产生一次有效影响。
+2. 三种处理语义
+语义	含义	可能出现的问题
+At-most-once	最多处理一次	可能丢数据
+At-least-once	至少处理一次	可能重复
+Exactly-once	精确一次有效结果	需要额外机制保证
+
+可以这样理解：
+At-most-once
+处理一次
+可能丢失
+
+
+At-least-once
+重复处理
+可能重复写入
+
+
+Exactly-once
+一次有效结果
+需要可靠恢复与幂等机制
+
+
+3. Spark 如何实现 Exactly-once？
+需要理解三个部分：
+
+第一部分：Kafka Source
+
+Kafka 中每个 Partition 都有自己的 Offset。
+
+例如：
+Topic: orders
+
+Partition 0:
+Offset 0
+Offset 1
+Offset 2
+Offset 3
+Offset 4
+
+
+Spark 读取消息时，会记录处理进度。
+
+第二部分：Checkpoint
+
+Spark 将读取进度和批次执行信息保存在 Checkpoint 中。
+
+任务异常退出之后，可以从已记录的进度恢复。
+
+第三部分：Sink
+
+Sink 就是最终的数据输出位置，例如：
+- Kafka
+- MySQL
+- HDFS
+- 数据仓库
+- Elasticsearch
+关键是：输出端也必须能够正确处理重试和重复写入。
+4. 为什么有 Checkpoint 还不够？
+举个例子：
+Kafka
+  |
+  v
+Spark
+  |
+  v
+计算订单金额
+  |
+  v
+MySQL 写入成功
+  |
+  X Spark 在记录批次完成前崩溃
+
+
+重启后，Spark 可能重新执行这个批次。
+
+如果 MySQL 直接执行：
+UPDATE sales
+SET total_amount = total_amount + 199;
+
+
+那么就可能重复累加。
+
+所以：
+
+Checkpoint 负责恢复计算进度，但不自动保证任意外部数据库写入都具有 Exactly-once 效果。
+5. 数据库如何避免重复？
+企业中通常使用幂等设计。
+
+例如订单表：
+CREATE TABLE orders (
+    order_id VARCHAR(64) PRIMARY KEY,
+    product_id VARCHAR(64),
+    amount DECIMAL(10,2)
+);
+
+
+使用订单 ID 作为唯一键。
+
+写入时：
+INSERT INTO orders (
+    order_id,
+    product_id,
+    amount
+)
+VALUES (
+    '1001',
+    'P001',
+    199.00
+)
+ON DUPLICATE KEY UPDATE
+    product_id = VALUES(product_id),
+    amount = VALUES(amount);
+
+
+这样同一订单重复写入时，不会产生两条订单记录。
+
+不过，这只是订单明细表的幂等写入示例。如果涉及累计金额，还需要保证明细写入和汇总更新在同一事务内，或者使用可重复执行的批次汇总机制。
+
+七、企业实战：Kafka + Spark + Checkpoint
+现在我们把前面学到的技术组合起来。
+
+实现一个完整的实时订单统计任务：
+Kafka
+orders Topic
+
+Spark Structured Streaming
+JSON 解析、Watermark、Window 聚合
+
+Checkpoint
+Offset、Commit、State 恢复信息
+
+结果输出
+数据库 / Kafka / 数据仓库
+
+1. 完整代码
+文件名：orders_realtime.py
+
+这次我们使用：
+- Kafka 作为数据源。
+- Window 进行每分钟聚合。
+- Watermark 允许 2 分钟的迟到数据。
+- Checkpoint 保存恢复信息。
+- Append 模式输出已经完成的窗口结果。
+# 1. 创建 Spark Sessionspark = SparkSession.builder \    .appName("OrdersRealtime") \    .getOrCreate()spark.sparkContext.setLogLevel("WARN")# 2. 定义数据结构schema = StructType([    StructField("order_id", StringType()),    StructField("product_id", StringType()),    StructField("amount", DoubleType()),    StructField("event_time", StringType())])# 3. Kafka 数据源source = spark.readStream \    .format("kafka") \    .option("kafka.bootstrap.servers", "master:9092") \    .option("subscribe", "orders") \    .option("startingOffsets", "latest") \    .load()# 4. JSON 解析orders = source.select(    from_json(        col("value").cast("string"),        schema    ).alias("data")).select("data.*")# 5. 时间转换orders = orders.withColumn(    "event_time",    to_timestamp("event_time"))# 6. Watermark + Windowresult = orders \    .withWatermark("event_time", "2 minutes") \    .groupBy(        window(col("event_time"), "1 minute")    ) \    .agg(        count("*").alias("order_count"),        sum("amount").alias("total_amount")    )# 7. 输出结果 + Checkpointquery = result.writeStream \    .outputMode("append") \    .format("console") \    .option("truncate", "false") \    .option(        "checkpointLocation",        "hdfs://master:9000/spark/checkpoints/orders"    ) \    .start()# 8. 等待任务运行query.awaitTermination()
+
+
+
+这里有一个细节：
+.outputMode("append")
+
+
+
+因为我们使用了 Watermark 和事件时间窗口，Append 模式会在窗口结果确定后输出最终结果。
+
+不是每来一条订单就立刻输出一次统计结果。
+2. 提交 Spark 任务
+还记得上一课学过的 --packages 吗？
+
+提交命令：
+spark-submit \
+  --master spark://master:7077 \
+  --deploy-mode client \
+  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6 \
+  orders_realtime.py
+
+
+注意：
+
+这里的 Spark 版本、Scala 版本、Kafka Connector 版本必须匹配。以上沿用前面课程的 Spark 3.5.6 和 Scala 2.12 示例。
+3. 模拟任务故障恢复
+现在进行一个非常重要的实验。
+
+先启动 Spark Streaming：
+spark-submit \
+  --master spark://master:7077 \
+  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6 \
+  orders_realtime.py
+
+
+观察任务运行。
+
+然后：
+1. 向 Kafka 发送几条订单。
+2. 等待 Spark 输出统计结果。
+3. 使用 Ctrl+C 停止 Spark 任务。
+4. 使用相同程序、相同 Checkpoint 路径重新启动。
+5. 再向 Kafka 发送新的订单。
+6. 观察 Spark 是否能够继续处理。
+这里一定要注意：
+
+恢复实验必须使用原来的 Checkpoint 路径，并且保持查询的逻辑和相关配置兼容。
+
+如果删除 Checkpoint，或者换一个新的 Checkpoint 目录，就不能依靠原来的进度恢复。
+
+另外，原程序设置了：
+.option("startingOffsets", "latest")
+
+
+
+这个参数主要用于没有已有 Checkpoint 的新查询。恢复已有查询时，Spark 会优先使用 Checkpoint 中记录的 Offset，而不是重新从 latest 开始。
+
+八、企业生产环境中的几个重要注意事项
+这部分是从学习代码走向企业开发必须了解的内容。
+1. Kafka + Spark 不代表天然端到端 Exactly-once
+环节	保证能力
+Kafka 消息保存	取决于 Kafka 副本、持久化等配置
+Spark Kafka Source	通过 Offset 和 Checkpoint 恢复读取进度
+Spark 内部计算	在正确恢复条件下支持一致性恢复
+MySQL Sink	需要事务、幂等或去重设计
+Kafka Sink	通常是至少一次写入，需额外设计避免重复
+
+特别注意：Spark 的 Kafka Sink 并不自动提供端到端 Exactly-once。不能只配置 Checkpoint 就认为数据库、Kafka 等所有外部系统都不会重复。
+2. 不要随意删除 Checkpoint
+rm -rf /data/spark/checkpoints/orders
+
+
+这条命令在实验环境中可以用于重置任务，但生产环境绝对不能随意执行。
+
+因为删除之后可能失去原来的 Offset 和状态恢复依据。
+3. Checkpoint 应该放在哪里？
+存储位置	适用情况
+本地磁盘	单机实验
+HDFS	Hadoop/Spark 集群
+对象存储	云上分布式环境
+
+企业环境建议选择可靠的分布式持久化存储，并确保重启后所有相关 Driver 都能够访问。
+4. 三个容易混淆的概念
+技术	核心作用
+Window	划分统计时间范围
+Watermark	控制迟到数据处理与状态清理
+Checkpoint	保存计算恢复信息
+
+而 Exactly-once 是整个数据处理链路需要实现的结果语义，不是一个简单的 Spark 配置参数。
+
+九、本节课知识总结
+第17课知识结构
+1. Window 时间窗口
+   
+   滚动窗口、滑动窗口、会话窗口。
+2. Watermark 水位线
+   
+   允许一定程度的迟到数据，管理窗口状态。
+3. Checkpoint 检查点
+   
+   保存 Offset、状态和批次恢复信息。
+4. Exactly-once
+   
+   通过可靠恢复、事务和幂等设计实现一次有效结果。
+5. 故障恢复
+   
+   停止任务、重新启动、从 Checkpoint 恢复。
+
+十、本节课动手练习
+建议你完成下面 4 个实验，真正理解这些技术，而不只是记住概念。
+第17课实验清单
+0/4 已完成
+
+
+
+[ ] 实现每分钟订单数量和销售额统计
+[ ] 把滚动窗口改成 10 分钟窗口、每 5 分钟滑动一次
+[ ] 加入 2 分钟 Watermark，观察迟到数据的处理
+[ ] 配置 HDFS Checkpoint，停止并重新启动 Spark 任务
+
+第18课学习目标
+第18课：Spark Streaming 数据输出与实时数仓构建
+
+下一课我们把计算结果真正存储起来，重点学习：
+1. Spark Streaming 写入 Kafka。
+2. Spark Streaming 写入 HDFS。
+3. 使用 foreachBatch 写入 MySQL。
+4. 批量写入与事务处理。
+5. 实时数据清洗、聚合与数据落地。
+6. 构建 Kafka → Spark → HDFS/MySQL 实时数据处理链路。
+到这里，你就开始从单纯的 Spark 实时计算，进入企业级实时数据处理系统的开发了。
+
+建议： 先完成本课的 Window、Watermark 和 Checkpoint 实验，尤其是故障恢复实验。这几个知识点是后面学习 Flink、实时数仓的重要基础。

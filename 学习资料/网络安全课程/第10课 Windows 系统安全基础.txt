@@ -1,0 +1,729 @@
+第10课：Windows 系统安全基础
+网络安全与白帽黑客实战课程
+ 第10课
+ Windows 安全
+
+
+本节课我们学习 Windows 操作系统的安全机制。
+
+在前面的课程中，我们学习了 Linux 用户权限、sudo、SUID、文件权限以及进程和系统服务。
+
+今天把这些知识迁移到 Windows，学习如何检查 Windows 系统的安全配置、发现危险权限、排查可疑服务和分析系统日志。
+
+本节课核心内容：
+1. Windows 用户账户与权限管理
+2. Windows 用户组与管理员权限
+3. Windows 注册表安全
+4. Windows 服务安全
+5. Windows 事件日志分析
+6. Windows 常见安全问题与排查
+一、Windows 用户账户与权限管理
+1.1 Windows 用户账户
+Windows 系统中常见的账户类型有：
+账户类型	作用
+Administrator	内置管理员账户
+普通用户	日常使用，权限受限
+Guest	来宾账户，权限非常有限
+SYSTEM	Windows 系统最高权限账户之一
+这里重点理解三个账户。
+
+① Administrator
+
+Windows 内置管理员账户，拥有较高的系统管理权限。
+
+可以执行：
+- 安装和卸载软件。
+- 修改系统配置。
+- 创建和删除用户。
+- 管理系统服务。
+- 修改系统安全策略。
+② 普通用户
+
+普通用户不能随意修改系统关键配置。
+
+例如：
+- 不能随意修改其他用户的文件。
+- 不能直接安装需要管理员权限的软件。
+- 不能随意修改系统服务。
+③ SYSTEM
+
+SYSTEM 是 Windows 系统内部使用的账户。
+
+它的权限通常高于普通管理员账户。
+
+例如，很多 Windows 核心服务就是以 SYSTEM 身份运行的。
+
+需要注意：
+
+SYSTEM 不是普通登录账户，而是系统内部服务使用的安全主体。
+1.2 查看当前登录用户
+打开 CMD：
+whoami
+输出：
+desktop-xxxx\user
+查看当前用户详细信息：
+whoami /all
+可以看到：
+- 当前用户 SID。
+- 用户所属组。
+- 用户权限。
+- 用户令牌信息。
+查看当前登录用户：
+echo %username%
+查看本机用户：
+net user
+查看指定用户：
+net user administrator
+1.3 Windows 用户组
+Windows 使用用户组来统一管理权限。
+
+常见用户组：
+用户组	作用
+Administrators	管理员组
+Users	普通用户组
+Guests	来宾用户组
+Remote Desktop Users	允许远程桌面登录的用户
+Backup Operators	具有特定备份和还原权限的用户
+查看本机用户组：
+net localgroup
+查看 Administrators 组成员：
+net localgroup administrators
+查看 Users 组成员：
+net localgroup users
+例如：
+别名     administrators
+
+成员
+--------------------------------
+Administrator
+testuser
+说明 Administrator 和 testuser 都属于本机管理员组。
+
+安全风险：
+
+如果黑客获得了普通用户权限，进一步将自己添加到 Administrators 组，就可能获得管理员权限。
+
+例如：
+net localgroup administrators hacker /add
+这条命令的作用是将 hacker 用户添加到本地管理员组。
+
+注意：这属于权限提升后的持久化操作，在本地授权实验中理解即可，不要在真实系统中擅自执行。
+1.4 Windows UAC 用户账户控制
+allthings.how
+UAC（User Account Control）是 Windows 用户账户控制机制。
+
+当程序需要执行管理员级别操作时，Windows 可能弹出提示：
+你要允许此应用对你的设备进行更改吗？
+例如：
+- 安装软件。
+- 修改系统设置。
+- 修改注册表关键位置。
+- 管理系统服务。
+UAC 的目的就是防止程序未经用户确认就执行高权限操作。
+
+注意：UAC 不等于防火墙，也不是杀毒软件。
+二、Windows 文件与目录权限
+2.1 NTFS 权限
+Windows 常见文件系统 NTFS 支持细粒度权限控制。
+
+常见权限：
+权限	作用
+Full Control	完全控制
+Modify	修改
+Read & Execute	读取和执行
+Read	读取
+Write	写入
+例如：
+
+假设有一个文件：
+C:\Windows\System32\test.exe
+普通用户只有读取权限，而管理员拥有完全控制权限。
+
+这样普通用户就不能随意修改该文件。
+2.2 查看文件权限
+使用 CMD：
+icacls C:\Windows\System32
+查看某个文件：
+icacls C:\Windows\System32\notepad.exe
+可能看到：
+NT AUTHORITY\SYSTEM:(F)
+BUILTIN\Administrators:(F)
+BUILTIN\Users:(RX)
+含义：
+- SYSTEM：完全控制。
+- Administrators：完全控制。
+- Users：读取和执行。
+其中：
+标识	含义
+F	完全控制
+M	修改
+RX	读取和执行
+R	读取
+W	写入
+2.3 为什么文件权限很重要？
+假设某个程序需要管理员权限运行。
+
+但是它所在目录允许普通用户修改文件。
+
+那么攻击者可能通过替换程序文件等方式影响程序执行。
+
+这属于一种典型的错误权限配置风险。
+
+安全检查时要特别关注：
+- 系统程序目录。
+- 服务程序目录。
+- 自动启动程序目录。
+- 计划任务调用的程序目录。
+三、Windows 注册表安全
+3.1 什么是注册表？
+Windows 注册表（Registry）是 Windows 操作系统的重要配置数据库。
+
+它保存着：
+- 用户配置。
+- 系统配置。
+- 软件配置。
+- 服务配置。
+- 启动项配置。
+- 文件关联信息。
+可以把注册表理解为 Windows 的系统配置中心。
+
+打开注册表编辑器：
+regedit
+3.2 注册表的五大根键
+根键	作用
+HKEY_CLASSES_ROOT	文件类型、COM 组件关联
+HKEY_CURRENT_USER	当前用户配置
+HKEY_LOCAL_MACHINE	本机系统配置
+HKEY_USERS	所有已加载用户配置
+HKEY_CURRENT_CONFIG	当前硬件配置
+重点记住：
+
+HKEY_LOCAL_MACHINE（HKLM）
+
+保存计算机级别的配置。
+
+HKEY_CURRENT_USER（HKCU）
+
+保存当前登录用户的配置。
+3.3 注册表中的启动项
+Windows 有一些注册表位置可以配置程序自动启动。
+
+例如：
+HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
+以及：
+HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Run
+区别：
+- HKCU：当前用户登录时启动。
+- HKLM：计算机用户登录时启动，通常影响所有用户。
+例如：
+
+某个程序配置在 Run 项中：
+名称：MyProgram
+
+数据：
+C:\Program Files\MyProgram\app.exe
+用户登录 Windows 后，系统就会尝试启动它。
+
+安全风险：
+
+恶意软件可能利用注册表启动项实现开机或登录后自动运行。
+
+因此，排查恶意软件时，需要检查这些注册表位置。
+3.4 使用命令查看注册表
+查看当前用户启动项：
+reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+查看计算机级启动项：
+reg query "HKLM\Software\Microsoft\Windows\CurrentVersion\Run"
+查看注册表某个键：
+reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+这里提醒一下：
+
+不要随意删除注册表内容。
+
+错误修改注册表可能导致软件无法启动，甚至影响 Windows 正常运行。
+四、Windows 系统服务安全
+4.1 什么是 Windows 服务？
+Windows 服务（Windows Service）是可以在后台运行的程序。
+
+它们通常不需要用户直接操作。
+
+例如：
+- Windows Update：系统更新。
+- Windows Defender：安全防护。
+- DHCP Client：自动获取 IP 地址。
+- DNS Client：DNS 客户端。
+- Remote Desktop Services：远程桌面服务。
+Linux 中我们使用：
+systemctl status sshd
+Windows 中则可以使用：
+sc query
+两者都是查看系统服务状态的常见方式。
+4.2 查看 Windows 服务
+CMD：
+sc query
+查看指定服务：
+sc query Spooler
+PowerShell：
+Get-Service
+查看正在运行的服务：
+Get-Service | Where-Object {$_.Status -eq "Running"}
+support.auvik.com
+也可以按：
+Win + R
+输入：
+services.msc
+打开服务管理器。
+4.3 Windows 服务的启动类型
+常见启动类型：
+启动类型	含义
+Automatic	自动启动
+Automatic (Delayed Start)	自动延迟启动
+Manual	手动启动
+Disabled	禁用
+查看服务配置：
+sc qc Spooler
+可能看到：
+SERVICE_NAME: Spooler
+
+TYPE               : 110 WIN32_OWN_PROCESS
+START_TYPE         : 2 AUTO_START
+BINARY_PATH_NAME   : C:\Windows\System32\spoolsv.exe
+SERVICE_START_NAME : LocalSystem
+重点关注：
+- START_TYPE：启动类型。
+- BINARY_PATH_NAME：服务程序路径。
+- SERVICE_START_NAME：服务运行账户。
+4.4 Windows 服务安全风险
+这里是本节课的重要知识点。
+
+假设一个服务：
+服务名称：MyService
+
+运行账户：LocalSystem
+
+程序路径：
+C:\MyApp\service.exe
+如果普通用户能够修改：
+C:\MyApp\service.exe
+那么就可能通过替换服务程序影响该服务的运行。
+
+如果该服务以 SYSTEM 身份运行，攻击者就可能借此获得更高权限。
+
+这类问题属于：
+
+不安全的服务文件权限配置，可能导致权限提升。
+
+实际安全检查需要同时检查：
+1. 服务配置是否异常。
+2. 服务程序路径是否可疑。
+3. 程序文件和父目录的 NTFS 权限。
+4. 服务运行账户是否合理。
+五、Windows 进程与启动项安全
+5.1 查看系统进程
+CMD：
+tasklist
+查看详细进程：
+tasklist /v
+查看指定进程：
+tasklist /fi "imagename eq explorer.exe"
+PowerShell：
+Get-Process
+查看进程的详细信息：
+Get-CimInstance Win32_Process |
+Select-Object ProcessId, ParentProcessId, Name, ExecutablePath
+重点理解：
+字段	含义
+ProcessId	当前进程 PID
+ParentProcessId	父进程 PID
+Name	进程名称
+ExecutablePath	程序路径
+5.2 查看启动项
+PowerShell：
+Get-CimInstance Win32_StartupCommand |
+Select-Object Name, Command, Location, User
+也可以使用：
+taskmgr
+打开任务管理器，进入：
+启动应用
+查看哪些程序会随系统登录自动启动。
+
+安全分析时需要关注：
+- 不认识的启动程序。
+- 位于临时目录的启动程序。
+- 名称伪装成系统程序的启动程序。
+- 路径异常的启动程序。
+六、Windows 事件日志分析
+本节重点
+如果说前面的内容是检查系统当前状态，那么事件日志就是分析系统过去发生了什么。
+
+这对于安全审计、入侵排查非常重要。
+6.1 什么是 Windows 事件日志？
+Windows Event Log 是 Windows 自带的日志系统。
+
+它会记录：
+- 用户登录和退出。
+- 登录失败。
+- 用户账户创建。
+- 服务启动和停止。
+- 系统错误。
+- 安全策略变化。
+- 程序异常。
+打开事件查看器：
+eventvwr.msc
+amr-git-dot.github.io
+6.2 Windows 主要日志分类
+左侧找到：
+Windows 日志
+下面有几个重要分类：
+日志	作用
+Application	应用程序日志
+Security	安全审计日志
+System	系统日志
+Setup	安装和更新日志
+Forwarded Events	转发事件日志
+重点关注 Security 和 System。
+6.3 常见安全事件 ID
+这部分建议记下来。
+事件 ID	含义
+4624	登录成功
+4625	登录失败
+4634	用户注销
+4648	使用显式凭据尝试登录
+4672	登录时分配特殊权限
+4720	创建用户账户
+4722	启用用户账户
+4726	删除用户账户
+4732	用户加入本地安全组
+4740	用户账户被锁定
+1102	安全审计日志被清除
+7045	安装新的系统服务（System 日志）
+注意：这些事件是否出现，取决于系统审计策略、日志配置和实际操作。
+6.4 分析登录成功事件 4624
+假设发现：
+事件 ID：4624
+
+账户名称：Administrator
+
+登录类型：10
+
+来源 IP：192.168.79.20
+这表示 Administrator 账户成功登录。
+
+其中登录类型很重要：
+登录类型	含义
+2	本地交互式登录
+3	网络登录
+4	批处理登录
+5	服务登录
+7	解锁工作站
+10	远程交互式登录（通常为 RDP）
+例如：
+
+如果你发现：
+Administrator
+登录类型：10
+来源 IP：192.168.79.20
+而你根本没有进行过远程桌面登录，就需要进一步排查。
+6.5 分析登录失败事件 4625
+假设日志出现：
+事件 ID：4625
+
+账户名称：Administrator
+
+来源 IP：192.168.79.20
+说明有人尝试登录 Administrator，但登录失败。
+
+如果短时间内出现大量 4625：
+15:00:01 登录失败
+15:00:02 登录失败
+15:00:03 登录失败
+15:00:04 登录失败
+15:00:05 登录失败
+就需要考虑：
+- 密码暴力破解。
+- 自动化登录扫描。
+- 错误配置的远程服务。
+- 合法用户反复输入错误密码。
+6.6 使用 PowerShell 查询登录日志
+查询最近的登录成功事件：
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4624
+} -MaxEvents 20
+查询登录失败事件：
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4625
+} -MaxEvents 20
+查询用户创建事件：
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4720
+} -MaxEvents 20
+查询新服务安装事件：
+Get-WinEvent -FilterHashtable @{
+    LogName = 'System'
+    Id = 7045
+} -MaxEvents 20
+这些命令建议使用管理员 PowerShell 执行，以确保能够读取相关日志。
+七、Windows 常见安全问题与排查
+现在把前面的知识串起来。
+
+假设你接手一台 Windows 服务器，怀疑已经被黑客入侵。
+
+应该如何排查？
+7.1 检查异常用户
+net user
+查看管理员组：
+net localgroup administrators
+检查是否存在陌生账户，以及是否有人被加入管理员组。
+7.2 检查异常进程
+tasklist /v
+重点关注：
+- 陌生进程。
+- 异常进程路径。
+- 可疑进程之间的父子关系。
+- 占用资源异常的进程。
+7.3 检查异常服务
+sc query
+查询可疑服务：
+sc qc 服务名称
+检查服务的程序路径和运行账户。
+7.4 检查注册表启动项
+reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+reg query "HKLM\Software\Microsoft\Windows\CurrentVersion\Run"
+7.5 检查安全日志
+打开：
+eventvwr.msc
+重点检查：
+- 4624：异常成功登录。
+- 4625：大量失败登录。
+- 4720：陌生账户创建。
+- 4732：陌生用户加入管理员组。
+- 7045：异常服务安装。
+- 1102：安全日志被清除。
+注意：单条事件不一定意味着入侵，需要结合时间、账户、来源地址、主机行为综合判断。
+八、本节课实战实验
+下面使用你的 VMware Windows 虚拟机进行实验。
+
+建议使用 Windows 10 或 Windows 11 虚拟机。
+6
+实验一：查看 Windows 用户权限
+打开 CMD：
+whoami
+whoami /all
+net user
+net localgroup administrators
+实验目标：
+- 查看当前用户。
+- 查看用户所属组。
+- 找出本机管理员账户。
+实验二：检查文件权限
+执行：
+icacls C:\Windows\System32\notepad.exe
+实验目标：
+- 查看 SYSTEM 权限。
+- 查看 Administrators 权限。
+- 查看 Users 权限。
+实验三：检查 Windows 服务
+执行：
+sc query
+然后：
+sc qc Spooler
+实验目标：
+- 查看服务运行状态。
+- 查看服务启动类型。
+- 查看服务程序路径。
+- 查看服务运行账户。
+实验四：检查注册表启动项
+执行：
+reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+实验目标：
+- 找到当前用户的启动程序。
+- 理解注册表启动项的工作原理。
+实验五：分析 Windows 登录日志
+打开：
+eventvwr.msc
+找到：
+Windows 日志 → 安全
+筛选：
+4624
+4625
+实验目标：
+- 找出登录成功记录。
+- 找出登录失败记录。
+- 分析登录账户。
+- 分析登录类型。
+- 分析来源 IP（如果事件提供）。
+九、本节课练习题
+建议先自己回答，再看答案。
+
+1. Windows 中哪个账户通常具有 SYSTEM 权限？
+
+A. Guest
+
+B. Users
+
+C. SYSTEM
+
+D. 普通用户
+
+2. Windows 中查看当前登录用户的命令是什么？
+
+A. whoami
+
+B. ipconfig
+
+C. netstat
+
+D. tasklist
+
+3. Windows 注册表中，HKLM 代表什么？
+
+A. 当前用户配置
+
+B. 本机系统配置
+
+C. 用户临时文件
+
+D. 网络连接配置
+
+4. Windows 中查看服务配置的命令是什么？
+
+A. tasklist
+
+B. sc qc
+
+C. net user
+
+D. regedit
+
+5. Windows Security 日志中，4625 表示什么？
+
+A. 登录成功
+
+B. 登录失败
+
+C. 创建用户
+
+D. 安装服务
+
+6. Windows Security 日志中，4720 表示什么？
+
+A. 创建用户账户
+
+B. 删除用户账户
+
+C. 登录成功
+
+D. 用户注销
+
+7. Windows 中，哪个登录类型通常代表远程桌面交互式登录？
+
+A. 2
+
+B. 3
+
+C. 5
+
+D. 10
+
+8. 如果一个 SYSTEM 服务的程序目录允许普通用户随意修改，可能造成什么安全问题？
+
+A. DNS 劫持
+
+B. 权限提升
+
+C. ARP 欺骗
+
+D. 网络拥塞
+第10课在线测验
+0/8 已作答
+1. Windows 中哪个账户通常具有 SYSTEM 权限？
+A. Guest
+B. Users
+C. SYSTEM
+D. 普通用户
+
+2. 查看当前登录用户的命令是什么？
+A. whoami
+B. ipconfig
+C. netstat
+D. tasklist
+
+3. HKLM 代表什么？
+A. 当前用户配置
+B. 本机系统配置
+C. 用户临时文件
+D. 网络连接配置
+
+4. 查看 Windows 服务配置使用什么命令？
+A. tasklist
+B. sc qc
+C. net user
+D. regedit
+
+5. 安全日志事件 4625 表示什么？
+A. 登录成功
+B. 登录失败
+C. 创建用户
+D. 安装服务
+
+6. 安全日志事件 4720 表示什么？
+A. 创建用户账户
+B. 删除用户账户
+C. 登录成功
+D. 用户注销
+
+7. 哪个登录类型通常代表 RDP 远程交互式登录？
+A. 2
+B. 3
+C. 5
+D. 10
+
+8. SYSTEM 服务目录允许普通用户随意修改，可能造成什么风险？
+A. DNS 劫持
+B. 权限提升
+C. ARP 欺骗
+D. 网络拥塞
+
+提交答案
+十、本节课知识总结
+本节课学习了 Windows 系统安全的六大核心领域：
+知识点	核心内容
+用户权限	Administrator、Users、SYSTEM、UAC
+文件权限	NTFS、icacls
+注册表	HKLM、HKCU、Run 启动项
+系统服务	sc、services.msc、服务运行账户
+进程管理	tasklist、Get-Process
+事件日志	4624、4625、4720、7045
+这节课最重要的是建立一个安全排查思路：
+Windows 主机安全检查
+        |
+        +---- 用户与权限
+        |
+        +---- 文件与目录权限
+        |
+        +---- 注册表启动项
+        |
+        +---- 系统服务
+        |
+        +---- 异常进程
+        |
+        +---- 事件日志
+        |
+        v
+   判断是否存在安全风险
+十一、下一课预告
+第11课
+Windows 网络安全与防火墙
+主要学习内容：
+- Windows IP、路由与网络配置
+- Windows 防火墙工作原理
+- 入站规则与出站规则
+- 端口开放与访问控制
+- netstat、Get-NetTCPConnection
+- Windows 远程桌面（RDP）安全
+- Windows 网络连接排查与安全加固
+下一课目标：能够检查 Windows 开放端口、分析网络连接，并配置防火墙限制不必要的访问。
+学习建议： 第10课建议你先在 Windows 虚拟机中完成五个实验，尤其是事件日志分析。后面学习漏洞利用、权限提升和内网渗透时，这些知识会反复用到。

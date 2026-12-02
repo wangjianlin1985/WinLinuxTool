@@ -1,0 +1,989 @@
+第10课：Spark 企业级开发与性能优化
+企业级实战课程
+ 第10 / 30课
+
+
+本课主要学习 Spark 的核心性能优化技术，包括 RDD、DataFrame、Shuffle、缓存、分区和资源调优。
+
+前面第6～9课，我们已经学习了：
+- 第6课：Spark 基础架构与部署，理解 Driver、Executor。
+- 第7课：Spark Standalone 集群部署。
+- 第8课：Spark SQL 与 PySpark，学习 DataFrame、SQL、Parquet。
+- 第9课：Spark on Kubernetes，学习 Spark 如何提交任务到 K8s。
+从本课开始，我们不再只关注 Spark 能不能运行，而是要解决企业实际开发中更重要的问题：
+
+为什么 Spark 任务运行很慢？如何减少 Shuffle？如何合理使用内存？如何让集群资源得到充分利用？
+
+一、本课学习目标
+完成本课后，你应该能够：
+知识点	学习目标
+RDD 优化	理解 RDD 转换、行动算子及执行优化
+DataFrame 优化	掌握 Catalyst 优化器和 Tungsten 执行引擎
+Shuffle 优化	减少网络数据交换，优化 Join、GroupBy
+缓存优化	掌握 cache、persist、unpersist
+分区优化	理解 repartition、coalesce、分区数量
+资源调优	调整 Executor、Core、Memory
+执行计划	使用 explain 分析 SQL 执行计划
+性能监控	使用 Spark Web UI 定位性能瓶颈
+
+二、Spark 性能优化整体架构
+先理解 Spark 一项任务从提交到执行的过程。
+
+
+
+
+
+
+
+
+docs.aws.amazon.com
+
+
+Spark 的执行过程可以简单理解为：
+用户提交 Spark 程序
+        |
+        v
+      Driver
+        |
+        v
+   DAG Scheduler
+        |
+        v
+  划分 Stage 阶段
+        |
+        v
+  Task Scheduler
+        |
+        v
+   Executor 执行任务
+        |
+        +------> Shuffle 数据交换
+        |
+        v
+    返回计算结果
+
+
+这里需要重点理解三个概念：
+1. Stage： Spark 根据 Shuffle 等边界划分计算阶段。
+2. Task： 一个分区通常对应一个 Task。
+3. Executor： 真正执行 Task 的计算进程。
+性能优化的核心，就是尽量减少不必要的数据计算、网络传输和内存消耗。
+三、RDD 性能优化
+3.1 什么是 RDD？
+RDD 全称：
+
+Resilient Distributed Dataset，弹性分布式数据集。
+
+它是 Spark 最基础的数据抽象。
+
+RDD 有三个重要特征：
+- 分布式：数据分布在多个节点。
+- 不可变：创建之后不能直接修改。
+- 容错性：可以通过血缘关系（Lineage）重新计算丢失的数据。
+例如：
+rdd = sc.parallelize([1, 2, 3, 4, 5, 6])result = rdd.map(lambda x: x * 2)print(result.collect())
+
+
+
+结果：
+[2, 4, 6, 8, 10, 12]
+
+
+3.2 RDD 两类算子
+类型	常见算子	作用
+Transformation	map、filter、flatMap	转换数据，通常惰性执行
+Action	collect、count、reduce	触发实际计算
+
+例如：
+rdd = sc.parallelize([1, 2, 3, 4, 5, 6])rdd2 = rdd.filter(lambda x: x > 2)rdd3 = rdd2.map(lambda x: x * 10)result = rdd3.collect()
+
+
+
+执行流程：
+原始 RDD
+   |
+ filter(x > 2)
+   |
+ map(x * 10)
+   |
+ collect()
+   |
+触发执行
+
+
+注意：Transformation 并不会立即执行，而是在 Action 触发后才真正执行。
+3.3 减少不必要的 RDD 操作
+例如：
+
+不推荐：
+rdd.map(lambda x: x * 2).collect()
+
+
+
+如果数据量非常大，直接 collect 会把所有结果拉到 Driver，可能造成 Driver 内存溢出。
+
+更合理的方式：
+rdd.map(lambda x: x * 2).take(10)
+
+
+
+或者：
+rdd.map(lambda x: x * 2).saveAsTextFile(    "output")
+
+
+
+企业开发经验：
+
+不要随意使用 collect() 处理大型数据集，优先考虑分布式存储、聚合或 take()。
+3.4 RDD 中 Shuffle 算子的优化
+RDD 中有些算子只需要在当前分区内部计算，有些则需要跨分区交换数据。
+
+例如：
+算子	是否通常触发 Shuffle	说明
+map	否	当前分区处理
+filter	否	当前分区过滤
+flatMap	否	当前分区展开
+mapPartitions	否	当前分区批量处理
+reduceByKey	是	相同 Key 聚合
+groupByKey	是	相同 Key 分组
+distinct	是	去重需要跨分区处理
+repartition	是	重新分配分区
+sortByKey	是	全局排序通常需要 Shuffle
+
+重点比较 groupByKey() 和 reduceByKey()。
+
+假设有以下数据：
+Java,100
+Java,200
+Python,300
+Python,400
+Java,500
+
+
+现在要计算每种语言的总销售额。
+
+不推荐：
+rdd.groupByKey().mapValues(sum)
+
+
+
+推荐：
+rdd.reduceByKey(lambda a, b: a + b)
+
+
+
+为什么？
+
+groupByKey() 需要先把相同 Key 的数据传输到对应分区，再进行聚合。
+
+reduceByKey() 可以在数据发送到其他节点之前，先进行本地预聚合，减少网络传输的数据量。
+
+
+
+
+
+
+
+
+stevengong.co
+
+
+企业开发原则：能使用 reduceByKey，就尽量不要使用 groupByKey 进行简单聚合。
+
+四、DataFrame 性能优化
+这是企业 Spark SQL 开发中非常重要的部分。
+4.1 Catalyst 优化器
+Spark SQL 使用 Catalyst 优化器优化 SQL 和 DataFrame 的执行计划。
+
+
+
+
+
+
+
+
+linkedin.com
+
+
+大致执行过程：
+SQL / DataFrame
+       |
+       v
+  解析 SQL
+       |
+       v
+  分析逻辑计划
+       |
+       v
+  优化逻辑计划
+       |
+       v
+  生成物理执行计划
+       |
+       v
+  Executor 执行
+
+
+Catalyst 常见优化包括：
+- 谓词下推（Predicate Pushdown）
+- 列裁剪（Column Pruning）
+- 常量折叠（Constant Folding）
+- 表达式优化
+- Join 策略选择
+4.2 谓词下推
+假设我们需要查询销售额大于 1000 的记录。
+
+不推荐：
+df = spark.read.parquet("/data/sales")df.collect()result = df.filter("amount > 1000")
+
+
+
+这里先把全部数据收集到 Driver，再过滤，完全没有必要。
+
+推荐：
+df = spark.read.parquet("/data/sales")result = df.filter("amount > 1000")result.show()
+
+
+
+过滤条件尽量尽早应用，让 Spark 尽可能减少后续处理的数据。
+4.3 列裁剪
+假设一张表有20个字段，但我们只需要：
+- product
+- amount
+- city
+不推荐：
+df = spark.read.parquet("/data/sales")df.show()
+
+
+
+推荐：
+df = spark.read.parquet("/data/sales")result = df.select(    "product",    "amount",    "city")result.show()
+
+
+
+只读取真正需要的字段，可以减少磁盘读取和内存占用。
+4.4 查看执行计划 explain()
+这是本课必须掌握的命令。
+df = spark.read.parquet("/data/sales")result = df.filter("amount > 1000")result.explain()
+
+
+
+查看详细执行计划：
+result.explain("extended")
+
+
+
+查看格式化执行计划：
+result.explain("formatted")
+
+
+
+重点关注：
+执行计划关键字	含义
+Scan	扫描数据源
+Filter	过滤数据
+Project	选择字段或计算表达式
+Exchange	数据重新分区，通常涉及 Shuffle
+Sort	排序
+HashAggregate	哈希聚合
+BroadcastHashJoin	广播哈希连接
+SortMergeJoin	排序合并连接
+
+尤其要注意：
+
+Exchange 通常是 Shuffle 优化时重点观察的节点。
+4.5 Join 连接优化
+假设有两张表：
+- sales：销售明细表，1000万条记录。
+- products：商品信息表，1000条记录。
+直接 Join：
+result = sales.join(    products,    "product_id")
+
+
+
+如果商品表很小，可以使用广播 Join：
+from pyspark.sql.functions import broadcastresult = sales.join(    broadcast(products),    "product_id")
+
+
+
+
+
+
+
+
+
+
+
+advaitha.github.io
+
+
+广播 Join 的思路：
+Driver
+  |
+  | 广播小表
+  |
+  +--------+--------+
+  |        |        |
+  v        v        v
+Executor1 Executor2 Executor3
+  |        |        |
+  +--------+--------+
+       大表本地关联
+
+
+优点：
+- 减少大表与小表之间的 Shuffle。
+- 降低网络传输。
+- 提高 Join 效率。
+注意：广播表会在各个 Executor 中占用内存。小表也不能无限制广播，要考虑实际数据大小和 Executor 内存。
+
+五、Shuffle 性能优化
+5.1 什么是 Shuffle？
+Shuffle 是 Spark 中非常重要的一个概念。
+
+简单来说：
+
+Shuffle 就是不同分区之间进行数据重新分配和交换的过程。
+
+例如：
+
+原始数据分布：
+Executor1             Executor2
+
+Java,100              Python,200
+Python,300            Java,400
+Java,500              Python,600
+
+
+现在需要按照语言分组统计。
+
+Spark 必须把相同 Key 的数据发送到相同的分区：
+Executor1             Executor2
+
+Java,100              Python,200
+Java,400              Python,300
+Java,500              Python,600
+
+
+这个过程就涉及 Shuffle。
+
+
+
+
+
+
+
+
+aboutamazon.in
+
+
+5.2 为什么 Shuffle 慢？
+Shuffle 可能涉及：
+1. 磁盘写入。
+2. 网络传输。
+3. 数据序列化和反序列化。
+4. 内存排序与合并。
+5. 数据倾斜。
+因此 Shuffle 经常成为 Spark 性能瓶颈。
+5.3 如何减少 Shuffle？
+主要方法：
+优化方法	作用
+reduceByKey	本地预聚合
+broadcast Join	避免大表与小表 Shuffle
+filter 提前过滤	减少交换的数据
+select 指定字段	减少交换的数据宽度
+避免重复 repartition	减少不必要的数据重分配
+合理分区	减少任务过多或过少的问题
+
+5.4 解决数据倾斜
+什么叫数据倾斜？
+
+假设有100个分区：
+Partition 1   1000条
+Partition 2   1200条
+Partition 3   900条
+Partition 4   5000000条
+Partition 5   1100条
+...
+
+
+其他任务很快就完成了，Partition 4 却需要运行很长时间。
+
+这就是数据倾斜。
+
+
+
+
+
+
+
+
+linkedin.com
+
+
+常见解决方案：
+
+方法一：开启 AQE 自适应查询执行
+spark.conf.set(    "spark.sql.adaptive.enabled",    "true")
+
+
+
+方法二：开启 Shuffle 分区合并和倾斜 Join 优化
+spark.conf.set(    "spark.sql.adaptive.coalescePartitions.enabled",    "true")spark.conf.set(    "spark.sql.adaptive.skewJoin.enabled",    "true")
+
+
+
+AQE 可以根据运行时统计信息调整物理执行计划，例如合并过小的 Shuffle 分区，以及拆分符合条件的倾斜 Join 分区。
+
+方法三：Key 加盐（Salting）
+
+对于某些严重倾斜的 Key，可以给 Key 添加随机前缀，让数据分散到多个分区，完成局部聚合后再进行第二次聚合。
+
+这个方法适合特殊场景，不能盲目使用。
+
+六、Spark 缓存优化
+6.1 为什么需要缓存？
+假设某个 DataFrame 需要被重复使用：
+df = spark.read.parquet("/data/sales")df.filter("amount > 1000").count()df.groupBy("city").count().show()df.groupBy("product").count().show()
+
+
+
+如果没有缓存，多个操作可能重复读取和计算原始数据。
+
+可以使用缓存：
+df = spark.read.parquet("/data/sales")df.cache()df.count()df.filter("amount > 1000").count()df.groupBy("city").count().show()df.groupBy("product").count().show()
+
+
+
+注意：cache() 是惰性操作，真正执行缓存需要 Action 触发。
+6.2 cache 和 persist 区别
+方法	作用
+cache()	使用默认存储级别
+persist()	可以指定存储级别
+unpersist()	释放缓存
+
+PySpark 示例：
+from pyspark import StorageLeveldf.persist(StorageLevel.MEMORY_AND_DISK_DESER)
+
+
+
+释放缓存：
+df.unpersist()
+
+
+
+RDD 也可以使用：
+rdd.cache()rdd.count()rdd.unpersist()
+
+
+
+6.3 什么时候应该缓存？
+适合：
+- 同一个 DataFrame 被多次使用。
+- 复杂计算结果需要重复读取。
+- 机器学习迭代训练。
+- 多次执行不同统计分析。
+不适合：
+- 只使用一次的数据。
+- 数据特别大，缓存后严重挤占执行内存。
+- 缓存大量不再使用的数据。
+记住：缓存不是越多越好。
+
+七、Spark 分区优化
+7.1 什么是分区？
+Spark 会将数据切分成多个 Partition。
+
+通常一个分区对应一个 Task。
+
+例如：
+100万条数据
+
+Partition 1：25万条
+Partition 2：25万条
+Partition 3：25万条
+Partition 4：25万条
+
+
+Spark 可以并行处理这4个分区。
+
+
+
+
+
+
+
+
+waltyou.github.io
+
+
+7.2 查看分区数量
+PySpark：
+rdd = sc.parallelize(    range(100000),    4)print(rdd.getNumPartitions())
+
+
+
+输出：
+4
+
+
+DataFrame：
+df.rdd.getNumPartitions()
+
+
+
+7.3 repartition()
+增加或减少分区，通常会触发 Shuffle。
+df2 = df.repartition(8)
+
+
+
+指定字段分区：
+df2 = df.repartition(    8,    "city")
+
+
+
+7.4 coalesce()
+主要用于减少分区。
+df2 = df.coalesce(2)
+
+
+
+默认情况下，coalesce() 尽量避免完整 Shuffle，因此适合减少分区。
+方法	特点	Shuffle
+repartition(8)	重新分配分区	通常有
+coalesce(2)	合并减少分区	默认没有完整 Shuffle
+
+注意：coalesce() 不适合随意用于增加分区，也不能保证减少分区后数据绝对均匀。
+7.5 分区数量如何设置？
+这里结合我们的三节点实验环境。
+当前 Spark Standalone 集群
+master
+2
+CPU Core2 GB 内存
+
+worker1
+2
+CPU Core2 GB 内存
+
+worker2
+2
+CPU Core2 GB 内存
+
+
+
+总计算 Core
+6 Core
+
+Worker 总内存
+6 GB
+
+
+对于我们的学习环境，可以先从以下分区数量开始测试：
+分区数量	适用场景
+2	小数据测试
+4	小型计算任务
+6	与当前6 Core资源对应的基础测试
+12	增加任务并行度的测试
+24	测试较高并行度
+
+注意：分区数量不一定等于 CPU Core 数量。分区过少会导致并行度不足，过多会增加 Task 调度开销。
+
+另外，repartition() 是计算分区，DataFrame 的 partitionBy() 则是写入文件时按字段组织目录，两者不要混淆。
+八、Spark 资源调优
+这一部分是企业级 Spark 运维非常重要的内容。
+
+Spark 任务运行速度不仅取决于代码，还取决于集群给它分配了多少 CPU、内存和执行资源。
+8.1 Executor 资源参数
+常见资源参数：
+参数	作用
+spark.executor.instances	Executor 数量（适用于支持该配置的集群模式）
+spark.executor.cores	每个 Executor 使用的 CPU Core 数
+spark.executor.memory	每个 Executor 的 JVM 堆内存
+spark.driver.memory	Driver JVM 堆内存
+spark.driver.cores	Driver CPU Core 数（集群模式下适用）
+spark.executor.memoryOverhead	Executor 堆外内存预留
+spark.default.parallelism	RDD 默认并行度
+spark.sql.shuffle.partitions	SQL Shuffle 分区数量
+
+8.2 实际资源配置
+结合我们的集群：
+- master：2 Core、2GB
+- worker1：2 Core、2GB
+- worker2：2 Core、2GB
+总计6 Core、6GB Worker 内存。
+
+我们先采用以下配置：
+spark-submit \
+--master spark://master:7077 \
+--deploy-mode client \
+--total-executor-cores 6 \
+--executor-cores 2 \
+--executor-memory 1g \
+--driver-memory 1g \
+--conf spark.sql.shuffle.partitions=6 \
+--conf spark.default.parallelism=6 \
+--conf spark.sql.adaptive.enabled=true \
+--conf spark.sql.adaptive.coalescePartitions.enabled=true \
+--conf spark.sql.adaptive.skewJoin.enabled=true \
+/opt/spark/examples/src/main/python/pi.py
+
+
+这里预计使用3个 Executor，每个 Executor 使用2个 Core、1GB JVM 堆内存。
+
+为什么不是直接给每个 Executor 2GB？
+
+因为还需要给操作系统、Executor 堆外内存以及其他进程留出空间。
+
+另外，--driver-memory 在 client 模式下必须在 Driver 启动前设置，不能指望在程序运行过程中修改。
+8.3 Spark 内存管理
+Spark 内存大致涉及：
+
+
+
+
+
+
+
+
+linkedin.com
+
+
+主要分为：
+内存类型	用途
+Execution Memory	Shuffle、排序、聚合等计算
+Storage Memory	Cache、Persist 缓存
+User Memory	用户数据结构及相关对象
+Reserved Memory	Spark 内部预留内存
+
+其中最需要关注的是：
+- Execution Memory：计算过程是否内存不足。
+- Storage Memory：缓存是否占用了过多空间。
+如果缓存占用过多，就可能挤压计算所需的内存。
+8.4 资源调优常见问题
+现象	可能原因	优化方向
+Executor OOM	内存不足、数据倾斜	增加内存、优化分区
+Driver OOM	collect 数据过大	避免大量数据返回 Driver
+CPU 利用率低	并行度不足	调整分区、Core
+Shuffle 很慢	网络、磁盘、数据倾斜	减少 Shuffle
+Task 数量过多	分区过多	合理减少分区
+个别 Task 特别慢	数据倾斜	AQE、Key 加盐
+
+
+九、Spark Web UI 性能监控
+理论学习之后，我们必须会看 Spark Web UI。
+
+启动一个 Spark 任务：
+spark-submit \
+--master spark://master:7077 \
+--deploy-mode client \
+--total-executor-cores 6 \
+--executor-cores 2 \
+--executor-memory 1g \
+--conf spark.sql.shuffle.partitions=6 \
+你的程序.py
+
+
+任务运行期间，打开：
+
+http://192.168.79.10:8080
+
+这是 Spark Master UI。
+
+Driver 的 Spark Application UI 通常是：
+
+http://master:4040
+
+如果 4040 被占用，Spark 会尝试使用4041、4042等端口。
+
+重点观察以下页面：
+
+
+
+
+
+
+
+
+
+
+1. Jobs
+
+查看 Job 执行状态、运行时间、成功和失败数量。
+
+
+
+
+
+
+
+
+
+
+
+
+
+2. Stages
+
+查看 Stage 执行时间、Shuffle Read、Shuffle Write、Task 耗时。
+
+
+
+
+
+
+
+
+
+
+
+
+
+3. Executors
+
+查看 Executor 内存、CPU、任务数量、GC 时间。
+
+
+
+
+
+
+
+
+
+
+
+
+
+4. SQL
+
+查看 SQL 执行计划、算子和耗时。
+
+
+
+企业中排查 Spark 慢任务，通常会结合 Jobs、Stages、SQL、Executors 四个页面。
+
+十、本课综合实验：Spark 性能优化实战
+下面我们使用现有三节点 Standalone 集群完成实验。
+本课重点实操
+实验环境：
+项目	配置
+操作系统	Rocky Linux 9
+Spark	4.3.0
+Scala	2.13
+JDK	17
+Spark 安装目录	/opt/spark
+Master	master（192.168.79.10）
+Worker1	worker1（192.168.79.11）
+Worker2	worker2（192.168.79.12）
+
+实验一：创建性能测试程序
+在 master 上创建：
+vim /opt/spark/performance_test.py
+
+
+写入：
+from pyspark.sql import SparkSessionfrom pyspark.sql.functions import (    col,    sum,    count,    broadcast)spark = SparkSession.builder \    .appName("SparkPerformanceTest") \    .getOrCreate()sc = spark.sparkContext# 1. 创建测试数据df = spark.range(0, 1000000) \    .withColumn(        "city",        (col("id") % 10).cast("string")    ) \    .withColumn(        "amount",        (col("id") % 1000).cast("double")    )print("原始分区数量：", df.rdd.getNumPartitions())# 2. 分区调整df = df.repartition(6)print("调整后分区数量：", df.rdd.getNumPartitions())# 3. 缓存数据df.cache()df.count()# 4. DataFrame 过滤与聚合result = df.filter(    col("amount") > 500).groupBy(    "city").agg(    sum("amount").alias("total_amount"),    count("*").alias("total_count"))result.show()# 5. 查看执行计划result.explain("formatted")# 6. 释放缓存df.unpersist()spark.stop()
+
+
+
+这里使用100万条模拟数据，不需要提前准备大型测试文件。
+实验二：提交 Spark 任务
+spark-submit \
+--master spark://master:7077 \
+--deploy-mode client \
+--total-executor-cores 6 \
+--executor-cores 2 \
+--executor-memory 1g \
+--driver-memory 1g \
+--conf spark.sql.shuffle.partitions=6 \
+--conf spark.default.parallelism=6 \
+--conf spark.sql.adaptive.enabled=true \
+/opt/spark/performance_test.py
+
+
+观察输出：
+- 原始分区数量。
+- 调整后的分区数量。
+- 聚合结果。
+- DataFrame 执行计划。
+- Executor 的运行情况。
+实验三：对比不同分区数量
+将程序中的：
+df = df.repartition(6)
+
+
+
+分别修改成：
+df = df.repartition(2)
+
+
+
+df = df.repartition(6)
+
+
+
+df = df.repartition(12)
+
+
+
+每次重新运行程序，记录运行时间。
+
+建议记录：
+分区数量	Job 耗时	Shuffle Read	Shuffle Write
+2	实测	实测	实测
+6	实测	实测	实测
+12	实测	实测	实测
+
+不要预设哪个一定最快，要通过真实实验确定。
+
+另外，Spark SQL 的 AQE 可能自动调整 Shuffle 分区，因此实验时应同时观察最终执行计划和实际分区数量。
+实验四：观察执行计划
+在程序中执行：
+result.explain("extended")
+
+
+
+然后重点寻找：
+Exchange
+HashAggregate
+Filter
+Project
+Scan
+
+
+思考：
+1. 为什么聚合操作可能出现 Exchange？
+2. 为什么过滤操作可以提前执行？
+3. repartition 为什么可能增加 Shuffle？
+4. AQE 为什么会改变最终执行计划？
+这几个问题理解之后，你就真正开始具备 Spark 性能分析能力了。
+
+十一、企业级 Spark 性能优化总结
+本课需要形成一套完整的性能优化思路。
+Spark 性能优化六大方向
+1. RDD 优化
+   
+   优先使用 reduceByKey，避免不必要的 groupByKey 和 collect。
+2. DataFrame 优化
+   
+   利用 Catalyst，提前过滤、减少字段读取、优化 Join。
+3. Shuffle 优化
+   
+   减少数据交换，处理数据倾斜，合理使用广播 Join。
+4. 缓存优化
+   
+   对重复使用的数据进行 cache、persist，及时释放缓存。
+5. 分区优化
+   
+   合理设置 Partition 数量，掌握 repartition 和 coalesce。
+6. 资源优化
+   
+   合理分配 Executor、CPU、Memory，结合 Spark UI 分析瓶颈。
+
+十二、本课知识验收
+下面这些问题建议你自己回答，检验是否真正理解。
+六道选择题
+6/6 已作答
+
+1. RDD 中，reduceByKey 相比 groupByKey 的主要优势是什么？
+
+A. 不需要计算
+
+B. 可以进行本地预聚合，减少 Shuffle 数据量
+
+C. 只能处理字符串
+
+回答正确
+
+reduceByKey 可以先在 Map 端进行局部聚合，降低网络传输量。
+
+
+
+2. Spark DataFrame 中，explain('formatted') 的作用是什么？
+
+A. 查看 Linux 内存
+
+B. 查看格式化的执行计划
+
+C. 修改 Executor 内存
+
+回答正确
+
+可以查看物理执行计划，定位 Exchange、Join、Aggregate 等算子。
+
+
+
+3. 以下哪个操作通常会触发 Shuffle？
+
+A. filter
+
+B. map
+
+C. repartition
+
+回答正确
+
+repartition 通常需要重新分配数据，会触发 Shuffle。
+
+
+
+4. cache() 之后，什么时候真正开始缓存计算？
+
+A. 调用 cache() 时立即完成
+
+B. Action 触发执行时
+
+C. 执行 spark.stop() 时
+
+回答正确
+
+cache 是惰性的，需要 Action 触发实际计算。
+
+
+
+5. 三节点集群中，每个 Worker 2 Core，合计6 Core，应该怎样理解分区数量？
+
+A. 必须固定为6
+
+B. 可以根据任务数据量和并行度调整
+
+C. 必须固定为200
+
+回答正确
+
+分区数需要根据数据规模、任务开销和可用计算资源综合调整。
+
+
+
+6. 数据倾斜最典型的现象是什么？
+
+A. 所有 Task 同时完成
+
+B. 个别 Task 运行很久，其他 Task 已完成
+
+C. Spark UI 无法打开
+
+回答正确
+
+数据分布不均匀导致少数分区承担大量计算。
+
+
+得分：100分
+重新答题
+十三、第11课学习目标
+下一课
+第11课：Spark Structured Streaming 实时流处理
+主要学习内容：
+1. Structured Streaming 基本架构。
+2. 静态数据与实时流数据的区别。
+3. Kafka 与 Spark Streaming 集成。
+4. 实时数据消费与处理。
+5. Event Time 与 Processing Time。
+6. Watermark 水位线机制。
+7. Window 窗口计算。
+8. Checkpoint 与故障恢复。
+9. 实时数据写入 Kafka、MySQL。
+10. 实时数据处理综合实战。
+实战目标： 搭建 Kafka + Spark Structured Streaming 实时数据处理平台，实现实时消息消费、统计分析和结果输出。
+
+课程进度： 已完成第1～10课，接下来从离线批处理进入实时流处理，逐步构建完整的大数据开发与运维技术体系。

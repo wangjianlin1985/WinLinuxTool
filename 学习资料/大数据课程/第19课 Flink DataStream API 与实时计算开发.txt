@@ -1,0 +1,767 @@
+第19课：Flink DataStream API 与实时计算开发
+Flink 核心开发课程
+ 实时计算
+ 实战编程
+
+
+本节课正式进入 Flink 的代码开发阶段。
+
+第18课我们学习了 Flink 的基础架构，认识了：
+- JobManager：负责作业管理和调度。
+- TaskManager：负责执行计算任务。
+- Standalone：独立集群部署。
+- YARN：运行在 Hadoop YARN 上。
+- Kubernetes：运行在 K8s 集群上。
+第19课我们要学习：如何使用 Java 编写 Flink 实时计算程序，让数据从数据源进入 Flink，经过实时计算，最后输出到目标位置。
+
+这节课非常重要，因为后面的 Kafka 实时数据分析、实时统计、实时告警等项目，都要建立在 DataStream API 的基础上。
+
+一、先理解 Flink DataStream API
+DataStream API 是 Flink 最核心的实时流处理开发接口之一。
+
+它可以把实时数据处理过程抽象成一条流水线：
+Flink 实时数据处理流程
+Source（数据源）
+
+Kafka、Socket、文件、集合
+
+
+Transformation（数据转换）
+
+map、filter、flatMap、keyBy、window、aggregate
+
+
+Sink（数据输出）
+
+控制台、Kafka、MySQL、文件
+
+
+可以记住一个公式：
+Source → Transformation → Sink
+
+
+例如，我们有一个电商网站，需要实时统计订单金额：
+1. Source：不断接收用户订单。
+2. Transformation：过滤无效订单、按照商品分类分组、计算金额。
+3. Sink：将统计结果写入数据库或者 Kafka。
+这就是一个典型的 Flink 实时计算程序。
+二、Source：数据源
+Source 负责将外部数据引入 Flink。
+
+常见的数据源：
+数据源	用途
+Socket	学习、测试实时数据
+Kafka	企业级实时消息接入
+File	文件数据读取
+Collection	Java 集合数据
+自定义 Source	对接特殊业务数据
+
+1. 使用 Socket 作为数据源
+我们先使用最简单的方式学习。
+
+在 Linux 的 master 上启动一个 Socket 服务：
+nc -lk 9999
+
+
+如果系统没有 nc，可以安装：
+dnf install -y nmap-ncat
+
+
+然后输入：
+hello
+flink
+spark
+hello
+hello
+
+
+此时 Socket 就像一个实时数据发送器。
+
+Flink 程序可以连接 9999 端口，不断接收数据。
+2. Java 创建 Source
+先准备 Maven 项目，使用 Flink DataStream API。
+
+下面使用 Flink 1.20.x 作为示例版本，生产项目应保证客户端依赖与实际 Flink 集群版本匹配。
+
+Maven 核心依赖：
+<properties>
+    <maven.compiler.source>11</maven.compiler.source>
+    <maven.compiler.target>11</maven.compiler.target>
+    <flink.version>1.20.3</flink.version>
+</properties>
+
+<dependencies>
+    <dependency>
+        <groupId>org.apache.flink</groupId>
+        <artifactId>flink-streaming-java</artifactId>
+        <version>${flink.version}</version>
+    </dependency>
+
+    <dependency>
+        <groupId>org.apache.flink</groupId>
+        <artifactId>flink-clients</artifactId>
+        <version>${flink.version}</version>
+    </dependency>
+</dependencies>
+
+
+Java 代码：
+StreamExecutionEnvironment env =
+    StreamExecutionEnvironment.getExecutionEnvironment();
+
+DataStream<String> stream = env.socketTextStream(
+    "192.168.79.10",
+    9999
+);
+
+stream.print();
+
+env.execute("Flink Socket Source Demo");
+
+
+这里：
+- getExecutionEnvironment()：获取 Flink 执行环境。
+- socketTextStream()：连接 Socket 数据源。
+- print()：把数据输出到控制台。
+- execute()：提交并启动 Flink 作业。
+注意：Socket 只是教学测试数据源，正式项目通常使用 Kafka。
+三、Transformation：数据转换
+Transformation 是 Flink 真正进行数据计算的地方。
+
+它负责对 Source 接收到的数据进行处理。
+
+常用操作有：
+API	作用	示例
+map()	一条数据转换成一条数据	字符串转大写
+flatMap()	一条数据转换成多条数据	一行文本拆分成多个单词
+filter()	数据过滤	只保留金额大于100的订单
+keyBy()	按照指定字段分组	按商品ID分组
+reduce()	对分组数据进行累计计算	累计订单金额
+union()	合并多个数据流	合并两个订单数据源
+connect()	连接两个不同类型的数据流	订单流与用户流关联
+
+下面分别看一下。
+1. map()：一对一转换
+假设接收到的数据：
+hello
+flink
+spark
+
+
+我们希望全部转换成大写。
+
+Java：
+DataStream<String> result = stream.map(
+    value -> value.toUpperCase()
+);
+
+result.print();
+
+
+输出：
+HELLO
+FLINK
+SPARK
+
+
+特点：
+输入一条 → 输出一条
+
+
+2. flatMap()：一对多转换
+假设 Socket 接收到：
+hello flink
+hello spark
+hello hadoop
+
+
+我们希望按照空格拆分单词。
+
+Java：
+DataStream<String> words = stream.flatMap(
+    (String line, Collector<String> out) -> {
+        for (String word : line.split(" ")) {
+            out.collect(word);
+        }
+    }
+);
+
+
+输出：
+hello
+flink
+hello
+spark
+hello
+hadoop
+
+
+这里有一个重要知识点：
+- map()：一条数据转换成一条数据。
+- flatMap()：一条数据可以转换成多条数据。
+- out.collect()：把处理后的数据发送到下一个计算节点。
+3. filter()：过滤数据
+假设我们接收到订单金额：
+50
+120
+300
+80
+500
+
+
+现在只保留金额大于100的订单。
+DataStream<Integer> result = stream.filter(
+    value -> value > 100
+);
+
+
+输出：
+120
+300
+500
+
+
+企业中的典型用途：
+- 过滤无效订单。
+- 过滤异常数据。
+- 过滤不符合业务条件的日志。
+- 过滤不需要统计的用户行为。
+
+四、KeyBy：按照指定字段分组
+这是本节课最重要的知识点之一。
+
+先理解一个场景。
+
+假设电商平台不断产生订单：
+订单编号	商品类型	订单金额
+1001	手机	5000
+1002	电脑	8000
+1003	手机	3000
+1004	平板	2000
+1005	电脑	6000
+1006	手机	1000
+
+现在我们希望实时统计：
+
+每一种商品类型的订单总金额。
+
+我们需要先按照商品类型分组。
+
+这就是 keyBy() 的作用。
+1. KeyBy 的工作原理
+原始订单数据
+手机
+5000
+
+电脑
+8000
+
+手机
+3000
+
+平板
+2000
+
+电脑
+6000
+
+手机
+1000
+
+
+keyBy(商品类型)
+
+相同 Key 的数据被分配到同一个逻辑分组
+
+手机
+
+5000 + 3000 + 1000
+9000
+
+电脑
+
+8000 + 6000
+14000
+
+平板
+
+2000
+2000
+
+
+
+注意：KeyBy 并不是直接完成求和，而是按照 Key 对数据进行逻辑分区。后续可以在每个分组上进行窗口计算和聚合。
+2. Java 中如何使用 KeyBy？
+先定义一个订单对象：
+public class Order {
+    public String category;
+    public double amount;
+
+    public Order() {}
+
+    public Order(String category, double amount) {
+        this.category = category;
+        this.amount = amount;
+    }
+}
+
+
+使用 KeyBy：
+DataStream<Order> orders = ...;
+
+KeyedStream<Order, String> keyedStream =
+    orders.keyBy(order -> order.category);
+
+
+这里：
+order -> order.category
+
+
+表示使用订单的商品类型作为分组依据。
+
+相同商品类型的订单会进入同一个逻辑 Key 分组。
+
+理解 KeyBy 的关键：先分组，再计算。
+
+五、Window：窗口计算
+这是 Flink 实时计算最核心的功能之一。
+
+为什么需要窗口？
+
+假设一个电商网站每秒产生几千笔订单。
+
+我们想统计每10秒钟的订单数量。
+
+如果没有窗口，数据会一直持续进入，程序就不知道什么时候应该输出一次统计结果。
+
+窗口就是为持续不断的数据流划分计算范围。
+1. Tumbling Window：滚动窗口
+滚动窗口也叫固定窗口。
+
+假设设置10秒：
+第一个窗口：10:00:00 ~ 10:00:10
+
+第二个窗口：10:00:10 ~ 10:00:20
+
+第三个窗口：10:00:20 ~ 10:00:30
+
+
+特点：
+- 窗口长度固定。
+- 窗口之间没有重叠。
+- 每条数据只属于一个窗口（按窗口时间语义和边界规则）。
+
+
+
+
+
+
+
+
+conduktor.io
+
+
+Java：
+stream
+    .keyBy(value -> value)
+    .window(
+        TumblingProcessingTimeWindows.of(
+            Time.seconds(10)
+        )
+    );
+
+
+2. Sliding Window：滑动窗口
+滑动窗口与滚动窗口不同。
+
+例如：
+- 窗口长度：10秒。
+- 滑动间隔：5秒。
+窗口划分：
+窗口1：10:00:00 ~ 10:00:10
+
+窗口2：10:00:05 ~ 10:00:15
+
+窗口3：10:00:10 ~ 10:00:20
+
+窗口4：10:00:15 ~ 10:00:25
+
+
+
+
+
+
+
+
+
+
+cloud.tencent.com
+
+
+特点：
+- 窗口长度固定。
+- 可以存在重叠。
+- 一条数据可能参与多个窗口计算。
+Java：
+stream
+    .keyBy(value -> value)
+    .window(
+        SlidingProcessingTimeWindows.of(
+            Time.seconds(10),
+            Time.seconds(5)
+        )
+    );
+
+
+3. 两种窗口的区别
+对比	滚动窗口	滑动窗口
+窗口长度	固定	固定
+滑动间隔	等于窗口长度	可以小于窗口长度
+窗口重叠	没有	可以有
+数据重复参与窗口	不会	可能会
+典型用途	每10秒统计一次	每5秒统计最近10秒
+
+4. Processing Time 和 Event Time
+这里再补充一个重要概念。
+
+Flink 窗口有不同的时间语义：
+- Processing Time：处理时间，数据被 Flink 处理时的机器时间。
+- Event Time：事件时间，数据实际发生时携带的时间。
+- Ingestion Time：摄入时间，数据进入 Flink 时的时间（旧版概念，现代开发通常重点使用前两种）。
+例如：
+
+用户在 10:00:01 下单，但由于网络延迟，10:00:08 才到达 Flink。
+
+那么：
+时间类型	时间
+Event Time	10:00:01
+Ingestion Time	10:00:08
+Processing Time	实际执行处理时的时间
+
+这也是为什么企业级实时计算经常使用 Event Time 和 Watermark。
+
+我们后续课程还会专门深入讲解。
+
+六、Sink：数据输出
+计算完成后，需要把结果发送到目标位置。
+
+这就是 Sink。
+
+常见 Sink：
+Sink	用途
+print()	输出到控制台
+Kafka Sink	输出到 Kafka
+JDBC Sink	输出到 MySQL 等关系数据库
+File Sink	输出到文件系统
+自定义 Sink	对接其他业务系统
+
+1. 控制台输出
+result.print();
+
+
+2. Kafka 输出
+企业项目中经常是：
+Kafka Source
+     ↓
+Flink 实时计算
+     ↓
+Kafka Sink
+     ↓
+下游业务系统
+
+
+例如：
+
+原始订单进入 Kafka：
+order-topic
+
+
+Flink 实时统计之后：
+order-statistics-topic
+
+
+下游系统可以继续消费统计结果。
+
+实际开发需要引入匹配 Flink 版本的 Kafka Connector。
+
+七、完整实战：实时单词统计 WordCount
+现在把刚才学到的知识串起来。
+
+我们的目标：
+
+从 Socket 接收实时文本，每10秒统计一次每个单词出现的次数。
+本次实战流程
+1. Source：Socket 接收实时文本。
+2. flatMap：将文本拆分成单词。
+3. map：将单词转换为（单词，1）。
+4. keyBy：按照单词分组。
+5. window：划分10秒滚动窗口。
+6. sum：统计每个单词出现次数。
+7. Sink：输出统计结果。
+
+1. 启动 Socket 数据源
+在 master（192.168.79.10）执行：
+nc -lk 9999
+
+
+2. 编写 Java 程序
+创建 WordCount.java：
+
+import org.apache.flink.api.common.functions.FlatMapFunction;
+import org.apache.flink.api.java.tuple.Tuple2;
+import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.datastream.KeyedStream;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.windowing.assigners.TumblingProcessingTimeWindows;
+import org.apache.flink.streaming.api.windowing.time.Time;
+import org.apache.flink.util.Collector;
+
+public class WordCount {
+
+    public static void main(String[] args) throws Exception {
+
+        // 1. 创建 Flink 执行环境
+        StreamExecutionEnvironment env =
+            StreamExecutionEnvironment.getExecutionEnvironment();
+
+        // 设置并行度
+        env.setParallelism(1);
+
+        // 2. Source：连接 Socket
+        DataStream<String> source = env.socketTextStream(
+            "192.168.79.10",
+            9999
+        );
+
+        // 3. flatMap：拆分单词
+        DataStream<String> words = source.flatMap(
+            new FlatMapFunction<String, String>() {
+                @Override
+                public void flatMap(
+                    String line,
+                    Collector<String> out
+                ) {
+                    for (String word : line.toLowerCase().split("\\s+")) {
+                        if (!word.isEmpty()) {
+                            out.collect(word);
+                        }
+                    }
+                }
+            }
+        );
+
+        // 4. map：转换为 (单词, 1)
+        DataStream<Tuple2<String, Integer>> mapped =
+            words.map(word -> Tuple2.of(word, 1))
+                 .returns(
+                     org.apache.flink.api.common.typeinfo.Types.TUPLE(
+                         org.apache.flink.api.common.typeinfo.Types.STRING,
+                         org.apache.flink.api.common.typeinfo.Types.INT
+                     )
+                 );
+
+        // 5. KeyBy：按照单词分组
+        KeyedStream<Tuple2<String, Integer>, String> keyed =
+            mapped.keyBy(value -> value.f0);
+
+        // 6. Window：10秒滚动窗口
+        DataStream<Tuple2<String, Integer>> result =
+            keyed
+                .window(
+                    TumblingProcessingTimeWindows.of(
+                        Time.seconds(10)
+                    )
+                )
+                .sum(1);
+
+        // 7. Sink：输出结果
+        result.print();
+
+        // 8. 启动任务
+        env.execute("Flink WordCount");
+    }
+}
+
+
+
+这里特别注意：
+mapped.keyBy(value -> value.f0);
+
+
+Tuple2 有两个字段：
+- f0：单词。
+- f1：次数。
+所以我们按照 f0 分组。
+.sum(1);
+
+
+表示对第二个字段 f1 进行求和。
+3. 输入测试数据
+在 Socket 窗口输入：
+hello flink
+hello spark
+hello hadoop
+flink flink
+
+
+10秒窗口结束后，预期看到类似结果：
+(hello,3)
+(flink,3)
+(spark,1)
+(hadoop,1)
+
+
+注意：这是一个基于 Processing Time 的窗口，输出取决于数据到达的实际窗口；如果输入跨越多个10秒窗口，结果就会分开统计。
+4. 整个程序到底做了什么？
+Source
+
+hello flink
+
+
+flatMap
+
+hello、flink
+
+
+map
+
+(hello,1)、(flink,1)
+
+
+KeyBy
+
+相同单词分到同一个逻辑分组
+
+
+Window + Sum
+
+10秒内累计单词数量
+
+
+Sink
+
+(hello,3)、(flink,3)...
+
+
+八、Flink 的一个重要特点：惰性执行
+这一点很容易和普通 Java 程序混淆。
+
+例如：
+DataStream<String> source = env.socketTextStream(...);
+
+DataStream<String> result =
+    source.map(value -> value.toUpperCase());
+
+result.print();
+
+
+这些代码并不是每写一行就立即执行一次计算。
+
+它们主要是在构建 Flink 作业的执行拓扑。
+
+直到执行：
+env.execute("My Flink Job");
+
+
+Flink 才真正提交并启动作业。
+
+可以理解为：
+编写 DataStream API
+        ↓
+构建计算任务图
+        ↓
+env.execute()
+        ↓
+提交给 JobManager
+        ↓
+JobManager 调度任务
+        ↓
+TaskManager 执行计算
+
+
+这就和第18课的 JobManager、TaskManager 联系起来了。
+
+九、DataStream API 与 Spark Streaming 对比
+前面我们学习了 Spark Structured Streaming，现在对比一下：
+对比	Flink DataStream	Spark Structured Streaming
+核心抽象	DataStream	DataFrame / Dataset
+数据处理	流式处理	微批处理为主，也支持连续处理模式
+分组	keyBy	groupBy
+窗口	window	window
+数据源	Kafka、Socket 等	Kafka、文件等
+输出	Sink	Sink
+状态管理	State	Stateful Operations
+事件时间	Event Time + Watermark	Event Time + Watermark
+
+两者都可以做实时计算，但底层执行模型、状态管理和容错机制存在明显区别。
+
+对于企业实时计算项目，Flink 经常用于：
+- 实时订单统计。
+- 实时用户行为分析。
+- 实时交易监控。
+- 实时日志分析。
+- 实时风控告警。
+- 实时数据同步。
+十、本节课动手练习
+建议你先不要急着进入下一课，自己尝试完成下面三个练习。
+练习1：实时数据过滤
+
+Socket 接收数据，只保留包含 error 的日志。
+stream.filter(
+    line -> line.contains("error")
+);
+
+
+
+练习2：实时单词统计
+
+修改 WordCount 程序，把10秒滚动窗口改成30秒。
+
+练习3：实时订单统计
+
+模拟不断产生订单，按照商品类型分组，每10秒统计一次订单总金额。
+
+十一、本节课知识总结
+核心知识	需要掌握的内容
+Source	数据从哪里来
+Transformation	如何转换和处理数据
+map	一对一转换
+flatMap	一对多转换
+filter	数据过滤
+KeyBy	按照字段分组
+Window	划分计算时间范围
+Tumbling Window	滚动窗口
+Sliding Window	滑动窗口
+Sink	数据输出
+execute	提交并启动 Flink 作业
+
+建议重点记住这条开发流程：
+StreamExecutionEnvironment
+           ↓
+          Source
+           ↓
+     Transformation
+           ↓
+         KeyBy
+           ↓
+         Window
+           ↓
+          Sink
+           ↓
+       env.execute()
+
+
+十二、下一课学习目标
+第19课完成
+下一课进入 Flink 更重要的企业级实时计算知识。
+
+第20课：Flink 状态管理与 Checkpoint 机制
+
+主要学习：
+1. Flink State 状态管理。
+2. Operator State 和 Keyed State。
+3. ValueState、ListState、MapState。
+4. Checkpoint 检查点机制。
+5. 故障恢复与状态一致性。
+6. Flink 如何保证 Exactly-once。
+这一课会进一步解释：为什么 Flink 即使遇到 TaskManager 宕机、任务重启，也能够恢复之前的计算状态，而不是从零开始。

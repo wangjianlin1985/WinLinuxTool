@@ -1,0 +1,982 @@
+第20课：Flink 高级特性与企业级运维
+大数据进阶课程
+ 第20课
+
+
+本节课我们进入 Flink 的企业级运维阶段。
+
+前面第18课学习了 Flink 的基础架构和集群部署，第19课学习了 DataStream API、Source、Transformation、Sink、KeyBy 和窗口计算。
+
+现在我们要解决一个更实际的问题：
+
+如果 Flink 正在处理几亿条实时数据，突然服务器宕机、程序崩溃、网络中断，之前处理的数据会不会丢失？重新启动后能不能接着处理？
+
+这就是本节课要解决的问题。
+一、本节课学习目标
+本节课主要学习六个知识点：
+知识点	作用
+State 状态管理	保存实时计算过程中的中间状态
+Checkpoint 检查点	定期保存计算状态，用于故障恢复
+Savepoint 保存点	手动保存状态，用于升级、迁移和扩缩容
+Back Pressure 反压	解决数据处理速度跟不上的问题
+Fault Recovery 故障恢复	任务失败后自动恢复计算
+高可用与企业级运维	保证 Flink 集群长期稳定运行
+
+先看一个整体关系：
+Flink 企业级运行体系
+实时数据输入
+
+Kafka / MySQL CDC / Socket
+
+
+Flink 实时计算
+
+Source → Transformation → KeyBy → Window → Sink
+
+State
+保存计算状态
+
+Checkpoint
+定期自动备份
+
+Savepoint
+手动保存状态
+
+Back Pressure
+监控处理瓶颈
+
+
+
+故障恢复与高可用
+
+任务重启 → 状态恢复 → 继续计算
+
+
+
+二、State：Flink 状态管理
+这是本节课最重要的基础。
+1. 什么是 State？
+State 翻译成中文就是状态。
+
+你可以把它理解成：
+
+Flink 在处理数据的过程中，需要记住的一些历史信息。
+
+例如，我们有一个实时订单统计系统。
+
+Kafka 不断传入订单：
+订单1：用户A，金额100
+订单2：用户B，金额200
+订单3：用户A，金额300
+订单4：用户A，金额150
+
+
+现在我们想统计每个用户的累计消费金额。
+
+Flink 就必须记住之前处理过的数据。
+
+例如：
+处理进度	用户A累计消费	用户B累计消费
+订单1	100	0
+订单2	100	200
+订单3	400	200
+订单4	550	200
+
+这些累计金额就是 State。
+
+如果没有状态管理，Flink 每处理一条订单，都不知道之前这个用户消费了多少钱。
+2. Flink 的两种状态类型
+Flink 中常见的状态分为两大类：
+状态类型	说明
+Keyed State	按照 Key 分组保存的状态
+Operator State	按照算子实例保存的状态
+
+第一种：Keyed State
+
+这是开发中非常常见的一种状态。
+
+例如：
+stream
+    .keyBy(order -> order.getUserId())
+    .process(new MyProcessFunction());
+
+
+这里按照 userId 分组。
+
+那么：
+- 用户A有自己的状态。
+- 用户B有自己的状态。
+- 用户C有自己的状态。
+每个用户的状态相互独立。
+
+常见 Keyed State 包括：
+类型	作用
+ValueState	保存单个值
+ListState	保存一个列表
+MapState	保存键值对
+ReducingState	保存聚合结果
+AggregatingState	保存自定义聚合结果
+
+第二种：Operator State
+
+Operator State 是算子实例级别的状态。
+
+例如：
+
+一个 Kafka Source 算子负责读取多个 Kafka Partition，需要保存每个分区的消费进度。
+
+这种状态通常与算子实例相关。
+3. Java 代码示例：ValueState
+下面演示一个非常简单的例子：统计每个用户的累计消费金额。
+public class UserAmountFunction
+    extends KeyedProcessFunction<String, Order, String> {
+
+    private ValueState<Double> totalAmount;
+
+    @Override
+    public void open(Configuration parameters) {
+
+        ValueStateDescriptor<Double> descriptor =
+            new ValueStateDescriptor<>(
+                "totalAmount",
+                Double.class
+            );
+
+        totalAmount = getRuntimeContext()
+            .getState(descriptor);
+    }
+
+    @Override
+    public void processElement(
+        Order order,
+        Context ctx,
+        Collector<String> out
+    ) throws Exception {
+
+        Double oldAmount = totalAmount.value();
+
+        if (oldAmount == null) {
+            oldAmount = 0.0;
+        }
+
+        double newAmount =
+            oldAmount + order.getAmount();
+
+        totalAmount.update(newAmount);
+
+        out.collect(
+            "用户：" + ctx.getCurrentKey()
+            + "，累计消费：" + newAmount
+        );
+    }
+}
+
+
+核心就是这三句：
+totalAmount.value();          // 读取状态
+totalAmount.update(amount);   // 更新状态
+totalAmount.clear();          // 清除状态
+
+
+注意：这里的 ValueState 并不是普通 Java 变量，它由 Flink 的状态后端管理，可以参与 Checkpoint 保存和故障恢复。
+4. State Backend：状态存储在哪里？
+既然 State 是状态，那么这些状态究竟保存在哪里？
+
+Flink 使用 State Backend（状态后端）管理状态的存储和访问。
+
+常见的状态后端包括：
+状态后端	说明
+HashMapStateBackend	状态主要保存在 TaskManager 的 JVM 堆内存中
+EmbeddedRocksDBStateBackend	使用 RocksDB 保存状态，适合较大规模状态
+
+例如：
+
+一个实时订单系统需要保存：
+- 100万个用户的消费金额。
+- 500万个订单的统计信息。
+- 每个用户最近一段时间的行为记录。
+如果全部放在 JVM 堆内存中，可能造成内存压力。
+
+这时候可以考虑 RocksDB 状态后端。
+
+注意：RocksDB 也会使用一定的内存，并不是所有状态都简单地全部放在磁盘上。
+
+三、Checkpoint：检查点机制
+理解了 State，接下来就可以理解 Checkpoint 了。
+1. 什么是 Checkpoint？
+Checkpoint 翻译为检查点。
+
+你可以把它理解为：
+
+Flink 每隔一段时间，自动给当前计算任务做一次状态快照。
+
+例如，某个订单统计任务正在运行：
+Checkpoint 工作示意
+1. 10:00:00
+   
+   开始处理订单，累计金额1000元。
+2. 10:01:00
+   
+   第一次 Checkpoint，保存状态：1000元。
+3. 10:02:00
+   
+   继续处理订单，累计金额增加到1500元。
+4. 10:03:00
+   
+   第二次 Checkpoint，保存状态：1500元。
+5. 10:04:00
+   
+   继续处理订单，累计金额达到2000元。
+6. 10:04:30
+   
+   TaskManager 突然宕机！
+7. 10:04:40
+   
+   Flink 从最近一次成功的 Checkpoint 恢复，状态回到1500元，然后重新处理后续数据。
+
+这里有一个重要概念：
+
+Checkpoint 保存的是某个一致性时刻的计算状态，而不仅仅是简单复制一份 Java 变量。
+
+对于支持 Checkpoint 的数据源，例如 Kafka Source，Flink 还会保存对应的消费位置。
+
+这样恢复时，才能从正确的位置继续读取数据。
+2. Checkpoint 如何工作？
+假设有三个 TaskManager：
+Kafka
+  |
+  v
+Source
+  |
+  v
+Transformation
+  |
+  v
+KeyBy
+  |
+  v
+Window
+  |
+  v
+Sink
+
+
+当 Flink 启动 Checkpoint 时，大致会执行以下操作：
+1. JobManager 协调发起 Checkpoint。
+2. Source 算子记录当前数据源的位置。
+3. 数据流中的 Barrier（检查点屏障）向下游传播。
+4. 各个算子保存自己的状态快照。
+5. 所有必要任务完成快照后，Checkpoint 才被确认成功。
+这里有一个新概念：Barrier（屏障）。
+
+它相当于在数据流中插入一个检查点标记，用来协调不同算子的快照，使整个计算任务能够保存一致的状态。
+3. 开启 Checkpoint
+Java 代码：
+StreamExecutionEnvironment env =
+    StreamExecutionEnvironment.getExecutionEnvironment();
+
+// 每隔60秒执行一次Checkpoint
+env.enableCheckpointing(60000);
+
+// 设置Checkpoint模式
+env.getCheckpointConfig().setCheckpointingMode(
+    CheckpointingMode.EXACTLY_ONCE
+);
+
+// 两次Checkpoint至少间隔30秒
+env.getCheckpointConfig().setMinPauseBetweenCheckpoints(
+    30000
+);
+
+// Checkpoint超时时间
+env.getCheckpointConfig().setCheckpointTimeout(
+    600000
+);
+
+// 同时最多允许一个Checkpoint运行
+env.getCheckpointConfig().setMaxConcurrentCheckpoints(
+    1
+);
+
+
+解释一下：
+配置	含义
+enableCheckpointing(60000)	每60秒启动一次
+EXACTLY_ONCE	Checkpoint 一致性模式
+setMinPauseBetweenCheckpoints	两次检查点之间的最小间隔
+setCheckpointTimeout	检查点超时时间
+setMaxConcurrentCheckpoints	最大并发检查点数量
+
+注意，EXACTLY_ONCE 是状态一致性保障的一部分。要实现端到端 Exactly-once，还需要数据源支持可恢复读取，以及 Sink 支持事务或相应的幂等提交机制。
+4. Checkpoint 保存到哪里？
+生产环境不能只把 Checkpoint 保存在 TaskManager 本地内存或者临时目录中。
+
+通常会使用：
+- HDFS
+- S3
+- 其他支持的持久化文件系统
+例如：
+env.getCheckpointConfig()
+    .setCheckpointStorage(
+        "hdfs://master:9000/flink/checkpoints"
+    );
+
+
+这里使用我们大数据课程之前规划的 Hadoop 主机：
+master  192.168.79.10
+worker1 192.168.79.11
+worker2 192.168.79.12
+
+
+假设 HDFS NameNode 已经正常运行，并且 Flink 集群能够访问 HDFS。
+
+那么 Checkpoint 数据就可以保存到 HDFS。
+
+这样即使某个 TaskManager 的虚拟机损坏，其他节点仍然可以访问持久化的检查点数据。
+
+注意：HDFS 地址、权限和 Hadoop 客户端依赖需要根据实际 Flink 部署环境配置。
+
+四、Savepoint：保存点机制
+Checkpoint 和 Savepoint 非常容易混淆。
+
+两者都可以保存 Flink 任务的状态，但使用场景不同。
+1. 什么是 Savepoint？
+Savepoint 翻译为保存点。
+
+它是用户主动触发的、具有管理用途的状态快照。
+
+例如：
+
+你的企业正在运行一个 Flink 实时订单统计程序。
+
+现在需要升级程序：
+旧程序：订单统计 V1
+新程序：订单统计 V2
+
+
+如果直接关闭旧程序，然后启动新程序，会发生什么？
+
+旧程序保存在内存中的累计金额可能丢失。
+
+这时候就可以使用 Savepoint。
+Savepoint 升级流程
+旧版 Flink 程序 V1
+
+正在统计订单
+
+触发 Savepoint
+
+保存状态到持久化存储
+用户累计金额、窗口状态、数据源位置等
+停止旧程序，部署新版
+
+新版 Flink 程序 V2
+
+从 Savepoint 恢复原来的状态
+
+
+这就实现了：
+
+程序升级了，但是之前的计算状态可以继续保留。
+2. Checkpoint 和 Savepoint 区别
+对比	Checkpoint	Savepoint
+触发方式	自动定期触发	通常由用户手动触发
+主要目的	故障恢复	升级、迁移、扩缩容
+管理方式	Flink 自动管理	用户负责管理生命周期
+使用频率	定期执行	需要时执行
+是否可以恢复	可以	可以
+
+可以这样记：
+- Checkpoint：防止程序意外崩溃。
+- Savepoint：方便程序主动升级和迁移。
+3. 如何创建 Savepoint？
+假设 Flink Web UI 或命令行已经可以访问 JobManager。
+
+先查看任务：
+./bin/flink list
+
+
+假设任务 ID 为：
+a1b2c3d4e5f6
+
+
+触发 Savepoint：
+./bin/flink savepoint \
+  a1b2c3d4e5f6 \
+  hdfs://master:9000/flink/savepoints
+
+
+执行成功后，会返回一个 Savepoint 路径，例如：
+hdfs://master:9000/flink/savepoints/savepoint-xxxxx
+
+
+停止任务：
+./bin/flink stop \
+  --savepointPath \
+  hdfs://master:9000/flink/savepoints/savepoint-xxxxx \
+  a1b2c3d4e5f6
+
+
+然后使用 Savepoint 启动新程序：
+./bin/flink run \
+  -s hdfs://master:9000/flink/savepoints/savepoint-xxxxx \
+  -c com.example.OrderJob \
+  order-job.jar
+
+
+这里的 -s 就是指定 Savepoint 恢复路径。
+
+实际生产升级时，还要注意 Operator UID、状态兼容性、并行度和数据源消费位置等问题。新旧程序的状态结构不兼容时，不能保证直接恢复成功。
+
+五、Back Pressure：反压机制
+这个知识点在企业实时计算中非常重要。
+1. 什么是反压？
+假设 Kafka 每秒发送100万条订单。
+
+但是 Flink 的计算程序每秒只能处理30万条。
+
+会发生什么？
+反压产生过程
+Kafka Source
+100万条/秒
+数据输入速度
+
+Flink Transformation
+30万条/秒
+数据处理速度
+
+出现数据积压
+
+上游数据发送速度大于下游处理速度
+
+
+这就是反压产生的典型原因。
+
+简单来说：
+
+下游算子处理不过来，上游算子就必须降低发送速度。
+
+这就是 Back Pressure（反压）。
+2. 反压会造成什么影响？
+例如：
+Kafka
+  |
+  v
+Source
+  |
+  v
+Map
+  |
+  v
+KeyBy
+  |
+  v
+Window
+  |
+  v
+MySQL Sink
+
+
+如果 MySQL 突然变慢：
+MySQL Sink：每秒只能写入1000条
+Window：每秒产生10000条
+
+
+那么：
+1. Sink 处理速度下降。
+2. Window 输出数据逐渐积压。
+3. KeyBy 和 Map 等上游算子受到反压。
+4. Source 读取速度下降。
+5. Kafka 中未消费的数据越来越多。
+注意，反压不一定是坏事。
+
+它是一种流量调节机制，可以避免下游被无限制地灌入数据。
+
+但是如果反压长期存在，就说明系统可能存在性能瓶颈。
+3. 如何排查反压？
+打开 Flink Web UI：
+http://master:8081
+
+
+进入：
+Jobs
+  ↓
+选择正在运行的任务
+  ↓
+Back Pressure
+
+
+通常可以看到：
+状态	含义
+OK	没有明显反压
+LOW	轻微反压
+HIGH	严重反压
+
+不同 Flink 版本的界面和指标展示可能有所差异。
+4. 反压怎么解决？
+企业中常见处理方法：
+问题	解决方法
+算子计算量过大	优化 Java 代码
+并行度太低	提高 Parallelism
+MySQL 写入太慢	批量写入、异步写入
+Kafka 分区太少	合理增加 Partition
+CPU 不够	增加 TaskManager 资源
+网络传输慢	检查网络和序列化开销
+状态太大	优化状态结构和状态访问
+
+这里有个重要概念：
+
+并行度（Parallelism）
+
+例如：
+env.setParallelism(4);
+
+
+表示默认并行度设置为4。
+
+但是，并行度增加并不意味着性能一定提升，还需要考虑 Kafka 分区数量、CPU、网络、状态分区和 Sink 的处理能力。
+
+六、Fault Recovery：Flink 故障恢复机制
+前面学习了 Checkpoint，现在来看看发生故障以后，Flink 到底如何恢复。
+1. 假设 TaskManager 宕机
+例如我们有三台服务器：
+master   192.168.79.10
+worker1  192.168.79.11
+worker2  192.168.79.12
+
+
+Flink 任务分布在不同节点：
+master
+  JobManager
+
+worker1
+  TaskManager-1
+  Source
+  Map
+
+worker2
+  TaskManager-2
+  Window
+  Sink
+
+
+突然：
+worker2 服务器宕机
+
+
+那么 Window 和 Sink 算子也就无法继续运行。
+
+此时 Flink 会执行故障恢复：
+1. 检测到 TaskManager 失联。
+2. 判断当前任务是否需要重启。
+3. 重新调度失败的计算任务。
+4. 从最近一次成功的 Checkpoint 恢复状态。
+5. 恢复数据源消费位置。
+6. 继续执行实时计算。
+整个过程可以理解为：
+Flink 故障恢复流程
+1. 检测故障
+   
+   TaskManager 心跳超时或任务异常。
+2. 触发任务重启
+   
+   根据配置的 Restart Strategy 决定如何重启。
+3. 重新调度
+   
+   JobManager 将任务重新分配到可用的 TaskManager。
+4. 恢复 Checkpoint
+   
+   读取持久化的状态快照。
+5. 恢复数据源位置
+   
+   例如恢复 Kafka 对应 Partition 的消费 Offset。
+6. 继续实时计算
+   
+   从恢复点继续处理数据。
+
+2. Restart Strategy：重启策略
+Flink 提供了多种任务重启策略。
+重启策略	作用
+No Restart	不自动重启
+Fixed Delay	固定间隔重启
+Failure Rate	在一定时间内限制失败次数
+Exponential Delay	失败后逐步延长重启等待时间
+
+企业中常用 Fixed Delay。
+
+Java 配置示例：
+import org.apache.flink.api.common.restartstrategy.RestartStrategies;
+
+env.setRestartStrategy(
+    RestartStrategies.fixedDelayRestart(
+        3,
+        10000
+    )
+);
+
+
+含义：
+- 最多尝试重启3次。
+- 每次重启之间等待10秒。
+如果连续失败超过3次，任务就会进入 FAILED 状态。
+3. 为什么 Checkpoint 和 Restart Strategy 要配合使用？
+两者解决的问题不一样：
+机制	解决的问题
+Restart Strategy	任务失败后要不要重启、什么时候重启
+Checkpoint	重启后从什么状态恢复
+
+举个例子：
+10:00  Checkpoint：1000元
+10:01  继续计算：1500元
+10:02  继续计算：2000元
+10:03  程序崩溃
+10:03  自动重启
+10:04  从Checkpoint恢复：1000元
+10:04  重新处理后续数据
+
+
+所以：
+
+只有重启策略，没有 Checkpoint，不能保证恢复到之前的计算状态。
+
+而只有 Checkpoint，没有可用的重启机制，也不能保证任务自动恢复运行。
+
+七、企业级高可用：High Availability
+前面讲的故障主要是 TaskManager 宕机。
+
+但如果 JobManager 宕机呢？
+
+JobManager 是 Flink 的核心管理组件。
+
+它负责：
+- 接收和管理任务。
+- 调度 Task。
+- 管理 Job 状态。
+- 协调 Checkpoint。
+如果 JobManager 整个宕机，集群就可能无法正常管理任务。
+
+这时候就需要高可用（HA）。
+1. 什么是 Flink HA？
+HA = High Availability，高可用。
+
+它的核心思想是：
+
+不要让整个 Flink 集群只有一个不可替代的 JobManager。
+
+可以部署：
+              ZooKeeper
+                  |
+          Leader 选举与协调
+                  |
+          +-------+-------+
+          |               |
+      JobManager-1    JobManager-2
+        Active          Standby
+          |
+          v
+       TaskManager
+          |
+      实时计算任务
+
+
+这里：
+- JobManager-1：当前 Active，负责管理任务。
+- JobManager-2：Standby，备用管理节点。
+- ZooKeeper：帮助进行 Leader 选举和协调。
+当 Active JobManager 宕机时：
+1. ZooKeeper 检测到原 Leader 不可用。
+2. 重新选举 Leader。
+3. Standby JobManager 接管管理职责。
+4. 恢复任务管理和调度。
+注意：HA 不等于 Checkpoint。
+- HA 主要解决 JobManager 管理节点故障。
+- Checkpoint 主要解决计算状态的持久化与恢复。
+两者通常配合使用。
+2. Flink HA 与 Hadoop HA 有什么相似之处？
+你之前学习 Hadoop HA 时，接触过 NameNode Active/Standby。
+
+两者可以对照理解：
+Hadoop	Flink
+NameNode	JobManager
+Active NameNode	Active JobManager
+Standby NameNode	Standby JobManager
+ZooKeeper	ZooKeeper（传统 HA 模式）
+HDFS 元数据恢复	Flink 作业管理与状态恢复
+
+两者都是为了避免单个核心管理节点故障导致整个系统无法继续工作。
+
+但它们管理的对象不同，底层实现也不同。
+3. Flink HA 的存储
+Flink HA 需要可靠保存恢复所需的元数据。
+
+常见配置包括：
+high-availability.type: zookeeper
+
+high-availability.zookeeper.quorum: master:2181,worker1:2181,worker2:2181
+
+high-availability.zookeeper.path.root: /flink
+
+high-availability.storageDir: hdfs://master:9000/flink/ha
+
+
+这是传统 ZooKeeper HA 配置思路。
+
+不同 Flink 版本支持的 HA 模式和配置项可能有所区别。较新的版本还提供基于 Kubernetes 的 HA 模式。
+
+生产环境要结合实际部署模式选择。
+
+八、企业级运维：常见监控指标
+学会状态保存、故障恢复之后，还需要学会监控。
+
+企业不会只关心 Flink 程序有没有启动，还要关心它运行得是否健康。
+1. 常见监控指标
+监控指标	主要用途
+Job Status	查看任务是否正常运行
+TaskManager 数量	查看工作节点是否正常
+Busy Time	查看算子忙碌程度
+Back Pressure	查看是否出现反压
+Checkpoint Duration	检查点执行耗时
+Checkpoint Failure	检查点失败次数
+Records In	每秒输入数据量
+Records Out	每秒输出数据量
+JVM Heap	JVM 堆内存使用情况
+CPU Usage	CPU 使用率
+Restart Count	任务重启次数
+
+2. 常见运维命令
+假设 Flink 安装在：
+/opt/flink
+
+
+查看 Flink 进程：
+jps
+
+
+查看 Flink 集群：
+./bin/flink list
+
+
+查看任务详情：
+./bin/flink info order-job.jar
+
+
+启动任务：
+./bin/flink run order-job.jar
+
+
+停止任务：
+./bin/flink cancel <job-id>
+
+
+查看 Web UI：
+http://master:8081
+
+
+查看 Flink 日志：
+cd /opt/flink/log
+ls -lh
+
+
+实时查看日志：
+tail -f flink-*.log
+
+
+查看 HDFS 中的 Checkpoint：
+hdfs dfs -ls /flink/checkpoints
+
+
+查看 Savepoint：
+hdfs dfs -ls /flink/savepoints
+
+
+注意：flink cancel 默认取消任务，不会自动替你创建 Savepoint。需要保留状态时，应先触发 Savepoint，或者使用带 Savepoint 路径的停止操作。
+
+九、企业实战：实时订单统计系统如何保证不丢数据？
+我们把今天学到的知识整合起来。
+
+假设某电商平台：
+- Kafka 接收订单。
+- Flink 实时统计订单金额。
+- MySQL 保存统计结果。
+- HDFS 保存 Checkpoint。
+- ZooKeeper 管理 Flink HA。
+架构如下：
+
+
+
+
+
+
+
+
+verticalserve.medium.com
+
+
+整体数据流：
+                 Kafka 集群
+                     |
+                     v
+              Flink Source
+                     |
+                     v
+              Transformation
+                     |
+                     v
+                  KeyBy
+                     |
+                     v
+              Window 统计
+                     |
+                     v
+               MySQL Sink
+                     |
+                     v
+               订单统计结果
+
+
+后台保障机制：
+Checkpoint  ---> HDFS
+Savepoint   ---> HDFS
+HA          ---> ZooKeeper
+Monitoring  ---> Flink Web UI
+Recovery    ---> Restart Strategy
+
+
+例如：
+
+某个订单统计任务已经累计处理了1亿条订单。
+
+突然 worker1 宕机。
+
+系统会尝试：
+1. 检测节点故障。
+2. 重启受影响的任务。
+3. 从 HDFS 中读取最近成功的 Checkpoint。
+4. 恢复算子状态。
+5. 恢复 Kafka 消费位置。
+6. 重新处理故障恢复点之后的数据。
+7. 继续把统计结果写入 MySQL。
+这就是企业实时计算系统的基本容错体系。
+
+不过需要特别注意：Flink 的 Checkpoint 不代表 MySQL 中已经提交的数据也会自动回滚。
+
+要实现端到端 Exactly-once，需要 Sink 支持事务提交，或者使用幂等写入、去重等方案，防止故障恢复时重复写入。
+
+十、本节课动手实验：模拟故障恢复
+建议后面在你的三台 Rocky Linux 虚拟机上部署 Flink 集群后，进行下面这组实验。
+实战练习
+实验1：开启 Checkpoint
+在 Flink Java 程序中添加：
+env.enableCheckpointing(10000);
+
+env.getCheckpointConfig()
+    .setCheckpointStorage(
+        "hdfs://master:9000/flink/checkpoints"
+    );
+
+
+每隔10秒进行一次 Checkpoint。
+实验2：观察 Checkpoint
+打开：
+http://master:8081
+
+
+进入：
+Jobs
+  → 选择任务
+  → Checkpoints
+
+
+观察：
+- Triggered：触发次数。
+- Completed：成功次数。
+- Failed：失败次数。
+- Latest Completed：最近一次成功检查点。
+实验3：模拟任务故障
+1. 启动实时订单统计程序。
+2. 等待 Checkpoint 成功。
+3. 手动终止某个 TaskManager。
+4. 观察 Flink 是否自动恢复任务。
+5. 查看恢复后的统计结果。
+6. 检查 Kafka 消费位置是否正确恢复。
+实验4：Savepoint 升级
+1. 运行订单统计 V1。
+2. 创建 Savepoint。
+3. 停止 V1。
+4. 修改程序为 V2。
+5. 从 Savepoint 启动 V2。
+6. 检查之前的累计状态是否保留。
+这四个实验完成后，你就真正掌握了 Flink 企业级故障恢复的基本操作。
+
+十一、本节课知识总结
+今天最重要的是理解下面这张表：
+技术	核心作用	记忆方式
+State	保存计算过程中的状态	记住数据
+Checkpoint	自动保存状态快照	定期备份
+Savepoint	手动保存状态快照	升级迁移
+Back Pressure	调节上下游数据处理速度	下游慢，上游降速
+Restart Strategy	决定任务失败后如何重启	自动重试
+Fault Recovery	从故障中恢复计算	接着计算
+HA	管理节点故障切换	主备切换
+
+几个容易混淆的概念
+问题1：Checkpoint 和 Savepoint 有什么区别？
+
+Checkpoint 主要用于自动故障恢复，Savepoint 主要用于人工管理任务状态，例如升级和迁移。
+
+问题2：State 和 Checkpoint 有什么区别？
+
+State 是正在维护的计算状态，Checkpoint 是对这些状态进行一致性快照。
+
+问题3：反压是不是程序出错了？
+
+不是。反压是流处理系统的流量调节机制，但长期反压通常说明存在性能瓶颈。
+
+问题4：TaskManager 宕机后，Checkpoint 能不能自动恢复任务？
+
+Checkpoint 提供恢复状态，Restart Strategy 负责重启策略，JobManager 负责重新调度任务。它们需要配合工作。
+
+问题5：JobManager 宕机怎么办？
+
+可以通过 HA 机制配置备用 JobManager，实现管理节点故障切换。
+
+十二、整个 Hadoop 大数据学习路线进度
+到目前为止，我们已经学习了：
+大数据课程学习进度
+第20课已完成
+
+
+
+20 / 30
+已完成20课，剩余10课
+
+1. Hadoop 基础平台
+   已完成
+   
+   第1～5课
+2. Spark 分布式计算
+   已完成
+   
+   第6～10课
+3. HBase 与 Kafka
+   已完成
+   
+   第11～15课
+4. Spark Streaming 与 Flink
+   进行中
+   
+   第16～20课
+5. 后续综合实战
+   待学习
+   
+   第21～30课
+
+下一课：第21课——大数据综合项目实战与数据链路整合。
+
+届时我们可以把 Kafka、Flink、Spark、HDFS、HBase 串联起来，构建一个完整的实时数据处理平台。
+
+今天先记住一句话：
+
+State 负责记住计算状态，Checkpoint 负责自动保护状态，Savepoint 负责人工保存状态，HA 和故障恢复负责让系统在发生故障后继续运行。
+
+这就是 Flink 企业级运维的核心思想。

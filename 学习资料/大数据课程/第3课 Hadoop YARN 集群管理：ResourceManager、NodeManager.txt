@@ -1,0 +1,609 @@
+第3课：Hadoop YARN 集群管理 —— ResourceManager、NodeManager
+Hadoop 3.4.2 集群实战三节点部署
+本节课开始学习 Hadoop 的第二个核心组成部分：YARN 资源管理与任务调度系统。
+上一课我们部署了 HDFS，解决的是大数据的分布式存储问题。
+
+这一课我们要解决的是：
+- 集群有多少计算资源？
+- 哪台服务器有空闲 CPU 和内存？
+- MapReduce 任务应该分配到哪台服务器执行？
+- 如何统一管理集群中的计算任务？
+- 如何通过 Web 页面查看任务执行状态？
+学完之后，你将拥有一个基本完整的 Hadoop 集群：HDFS 负责存储，YARN 负责计算资源管理。
+
+一、先确定我们的三台 Linux 服务器
+后续整个大数据平台课程，统一使用下面的主机名和 IP，不再使用之前 Kubernetes 的主机名称。
+Hadoop 三节点集群
+master
+192.168.79.10
+worker1
+192.168.79.11
+worker2
+192.168.79.12
+
+主机	HDFS 角色			YARN 角色
+master	NameNode			ResourceManager
+worker1	DataNode			NodeManager
+worker2	DataNode、SecondaryNameNode	NodeManager
+本课程沿用之前确定的 Hadoop 3.4.2、Rocky Linux 9.8、OpenJDK 11、/opt/hadoop 安装软链接。
+
+特别说明：
+master 暂时只运行 NameNode 和 ResourceManager，不运行 NodeManager。两个 Worker 负责实际的数据存储和计算任务。
+这是我们本次教学环境采用的角色划分，并不是说生产环境的 master 绝对不能运行 NodeManager。
+
+二、YARN 到底是什么？
+YARN 全称：Yet Another Resource Negotiator
+中文一般称为：资源协调器、资源管理框架。
+它是 Hadoop 生态系统中的分布式资源管理与任务调度平台。
+先看一个简单的例子。
+假设我们有三台 Linux 服务器：
+- master：4 核 CPU、8GB 内存
+- worker1：4 核 CPU、8GB 内存
+- worker2：4 核 CPU、8GB 内存
+现在我们需要分析 100GB 的日志文件。
+HDFS 已经把数据分散存储在 worker1 和 worker2 上。
+那么问题来了：
+谁来决定在哪台机器上运行计算任务？谁来分配 CPU 和内存？
+这就是 YARN 的工作。
+YARN 主要负责：
+1. 统一管理集群 CPU、内存等计算资源。
+2. 接收用户提交的计算任务。
+3. 为计算任务分配资源。
+4. 调度任务在不同 Worker 上执行。
+5. 监控任务运行情况。
+6. 处理任务失败和资源释放。
+注意：
+HDFS 管数据，YARN 管计算资源。
+两者是相互配合的关系。
+
+三、YARN 的核心组件
+YARN 主要由以下四个核心概念组成。
+1. ResourceManager（RM）
+集群级资源管理器
+负责整个集群的资源管理和任务调度。
+
+2. NodeManager（NM）
+节点级资源管理器
+负责管理自己所在服务器的资源和 Container。
+
+3. ApplicationMaster（AM）
+应用级任务管理器
+每个应用通常有自己的 AM，负责向 RM 申请资源、协调任务执行。
+
+4. Container（容器）
+计算资源分配单位
+YARN 分配给任务的资源单元，包含内存、CPU 等资源。
+
+下面分别讲解。
+1. ResourceManager（资源管理器）
+ResourceManager 是 YARN 的核心管理节点。
+在我们的集群中：
+master
+192.168.79.10
+
+它主要有两个重要职责：
+- Scheduler：调度器，负责分配计算资源。
+- ApplicationsManager：应用管理器，负责接收应用提交、启动 ApplicationMaster 等。
+
+例如：
+worker1 有 8GB 内存，worker2 有 8GB 内存。
+现在有一个 MapReduce 任务需要申请 2GB 内存。
+ResourceManager 会根据集群资源使用情况，为任务分配合适的资源。
+
+2. NodeManager（节点管理器）
+NodeManager 运行在每台 Worker 服务器上。
+我们的配置：
+worker1：192.168.79.11
+worker2：192.168.79.12
+主要负责：
+- 汇报本机 CPU 和内存资源。
+- 接收 ResourceManager 的调度指令。
+- 启动和管理 Container。
+- 监控 Container 运行情况。
+- 定期向 ResourceManager 汇报节点状态。
+你可以这样理解：
+ResourceManager 是总调度中心。
+NodeManager 是每台服务器上的资源管理员。
+
+3. ApplicationMaster（应用管理器）
+ApplicationMaster 是一个容易被初学者忽略的组件。
+假设你提交了一个 MapReduce 任务：
+hadoop jar wordcount.jar
+YARN 会为这个应用启动一个 ApplicationMaster。
+它负责：
+1. 向 ResourceManager 申请计算资源。
+2. 协调 Map 和 Reduce 任务。
+3. 与各个 NodeManager 通信。
+4. 监控任务执行进度。
+5. 在应用结束后释放资源。
+注意：ApplicationMaster 不是固定安装在 master 上的服务，而是针对应用动态启动的进程。
+
+4. Container（容器）
+这里的 Container 不要和 Docker Container 混淆。
+YARN Container 是一种资源分配单位，不等于 Docker 容器。
+例如：
+Container 1
+内存：1024MB
+CPU：1核
+
+Container 2
+内存：2048MB
+CPU：2核
+
+YARN 可以在 Worker 上分配多个 Container，执行不同的计算任务。
+
+四、YARN 集群工作流程
+这是本节最重要的知识点，建议理解整个任务的执行过程。
+假设我们需要统计一个日志文件中每个单词出现的次数。
+用户在 master 上提交 MapReduce 任务。
+整个流程如下：
+第一步：提交任务
+用户在 master 上执行：
+hadoop jar hadoop-mapreduce-examples-3.4.2.jar wordcount /input /output
+客户端将任务提交给 ResourceManager。
+
+第二步：启动 ApplicationMaster
+ResourceManager 接收到任务后，为该任务分配资源，并启动 ApplicationMaster。
+
+第三步：申请计算资源
+ApplicationMaster 向 ResourceManager 申请 Container。
+例如：
+Map Task 1：申请 worker1 的计算资源
+Map Task 2：申请 worker2 的计算资源
+Reduce Task：申请可用计算资源
+实际分配位置由调度器和资源情况决定，并不保证一定按照这个顺序。
+
+第四步：NodeManager 启动 Container
+对应的 NodeManager 接收到请求，在本机启动 Container，执行 Map 或 Reduce 任务。
+
+第五步：执行计算
+Map 阶段读取 HDFS 中的数据，产生中间结果。
+Shuffle 阶段负责中间数据的分区、传输和排序。
+Reduce 阶段汇总计算结果。
+
+第六步：任务完成
+结果写入 HDFS：
+/output/part-r-00000
+
+ApplicationMaster 向 ResourceManager 汇报任务完成，释放资源。
+这就是 YARN 管理 MapReduce 作业的基本过程。
+
+五、实战：配置 Hadoop YARN 集群
+下面开始动手配置。
+我们使用之前安装好的 Hadoop 3.4.2，不需要重新安装 Hadoop。
+1. 检查三台机器的网络
+分别在三台 Linux 上执行：hostname
+检查 IP：ip addr
+检查主机名解析：
+ping -c 2 master
+ping -c 2 worker1
+ping -c 2 worker2
+
+三台机器的 /etc/hosts 都应该包含：
+192.168.79.10 master
+192.168.79.11 worker1
+192.168.79.12 worker2
+
+检查 SSH：
+在 master 上执行：
+ssh worker1
+ssh worker2
+确保不需要反复输入密码即可登录。
+这是因为 Hadoop 的启动脚本需要通过 SSH 在 Worker 上启动 NodeManager。
+
+2. 配置 workers 文件
+在 master 上执行：
+vim /opt/hadoop/etc/hadoop/workers
+
+内容修改为：
+worker1
+worker2
+
+注意：
+这里不写 master。
+因为我们本次不在 master 上运行 NodeManager。
+这个文件告诉 Hadoop 的集群启动脚本，需要在哪些节点启动工作进程。
+
+3. 配置 yarn-site.xml
+这是本节最重要的配置文件。
+在 master 上执行：
+vim /opt/hadoop/etc/hadoop/yarn-site.xml
+
+将内容配置为：
+<?xml version="1.0"?>
+<configuration>
+
+    <!-- ResourceManager 主机 -->
+    <property>
+        <name>yarn.resourcemanager.hostname</name>
+        <value>master</value>
+    </property>
+
+    <!-- ResourceManager Web 管理端口 -->
+    <property>
+        <name>yarn.resourcemanager.webapp.address</name>
+        <value>master:8088</value>
+    </property>
+
+    <!-- NodeManager 辅助服务 -->
+    <property>
+        <name>yarn.nodemanager.aux-services</name>
+        <value>mapreduce_shuffle</value>
+    </property>
+
+    <!-- MapReduce Shuffle 服务类 -->
+    <property>
+        <name>yarn.nodemanager.aux-services.mapreduce_shuffle.class</name>
+        <value>org.apache.hadoop.mapred.ShuffleHandler</value>
+    </property>
+
+</configuration>
+
+
+重点解释：
+配置项				作用
+yarn.resourcemanager.hostname	指定 RM 所在服务器
+yarn.resourcemanager.webapp.address	指定 Web 管理地址
+yarn.nodemanager.aux-services	启用辅助服务
+mapreduce_shuffle.class		指定 Shuffle 服务实现类
+
+特别注意：
+mapreduce_shuffle 非常重要。
+MapReduce 的 Reduce 阶段需要通过 Shuffle 获取 Map 阶段产生的中间数据。如果没有正确配置，Map 任务可能成功，但 Reduce 阶段可能无法正常执行。
+
+4. 配置 mapred-site.xml
+这个文件用于告诉 Hadoop：MapReduce 任务交给 YARN 管理。
+执行：
+vim /opt/hadoop/etc/hadoop/mapred-site.xml
+
+配置：
+<?xml version="1.0"?>
+<configuration>
+
+    <!-- 指定 MapReduce 使用 YARN -->
+    <property>
+        <name>mapreduce.framework.name</name>
+        <value>yarn</value>
+    </property>
+
+    <!-- MapReduce ApplicationMaster 和任务执行时使用的 classpath -->
+    <property>
+        <name>mapreduce.application.classpath</name>
+        <value>
+            /opt/hadoop/share/hadoop/mapreduce/*,
+            /opt/hadoop/share/hadoop/mapreduce/lib/*
+        </value>
+    </property>
+
+</configuration>
+
+注意：如果你之前已经配置了 mapred-site.xml，不要盲目覆盖其他已有配置，合并需要的属性即可。
+
+5. 将配置文件同步到 Worker
+YARN 的配置需要在集群节点保持一致。
+
+在 master 上执行：
+scp /opt/hadoop/etc/hadoop/yarn-site.xml worker1:/opt/hadoop/etc/hadoop/
+scp /opt/hadoop/etc/hadoop/yarn-site.xml worker2:/opt/hadoop/etc/hadoop/
+
+scp /opt/hadoop/etc/hadoop/mapred-site.xml worker1:/opt/hadoop/etc/hadoop/
+scp /opt/hadoop/etc/hadoop/mapred-site.xml worker2:/opt/hadoop/etc/hadoop/
+
+同时确认三台机器的 Hadoop 环境变量、Java 环境和安装目录一致。
+
+6. 检查 Hadoop 配置
+在 master 上执行：hadoop version
+预期：Hadoop 3.4.2
+
+检查配置：hadoop getconf -confKey yarn.resourcemanager.hostname
+预期：master
+
+检查 MapReduce 框架：hadoop getconf -confKey mapreduce.framework.name
+预期：yarn
+
+如果返回值正确，说明关键配置已经生效。
+
+六、启动 YARN 集群
+如果上一课的 HDFS 已经正常运行，就不需要重新格式化 NameNode，也不需要重新启动初始化过程。
+先检查 HDFS：jps
+master 应该有：NameNode
+worker1 应该有：DataNode
+worker2 应该有：
+DataNode
+SecondaryNameNode
+
+然后在 master 上启动 YARN：start-yarn.sh
+
+这个命令会做什么？
+1. 在 master 上启动 ResourceManager。
+2. 通过 SSH 连接 worker1。
+3. 在 worker1 上启动 NodeManager。
+4. 通过 SSH 连接 worker2。
+5. 在 worker2 上启动 NodeManager。
+
+启动后的进程分布
+master（192.168.79.10）
+NameNode + ResourceManager
+
+worker1
+DataNode
+NodeManager
+
+worker2
+DataNode + SecondaryNameNode
+NodeManager
+
+7. 检查进程是否正常
+master：jps
+预期至少看到：
+NameNode
+ResourceManager
+
+worker1：jps
+预期至少看到：
+DataNode
+NodeManager
+
+worker2：jps
+预期至少看到：
+DataNode
+SecondaryNameNode
+NodeManager
+
+注意：jps 只显示 Java 进程，不代表节点一定已经成功注册到 ResourceManager。还需要检查 YARN 节点状态。
+
+8. 查看 YARN 节点状态
+在 master 执行：yarn node -list
+
+正常情况下会看到两个节点：
+Total Nodes:2
+worker1:...
+worker2:...
+
+状态应该是：
+RUNNING
+
+还可以执行：
+yarn cluster --list-node-labels
+查看节点标签相关信息，但本节主要以 yarn node -list 为准。
+
+七、通过 Web 页面管理 YARN
+YARN 提供了 Web 管理页面。
+ResourceManager Web UI默认端口 8088
+http://192.168.79.10:8088打开 YARN 管理页面
+
+页面主要关注以下内容：
+页面区域		作用
+Cluster Metrics	集群资源统计
+Nodes		查看 Worker 节点
+Applications	查看提交的应用
+Scheduler	查看资源调度情况
+Nodes 页面	查看每个节点的 CPU、内存
+
+重点关注：
+Cluster Metrics
+可以查看：
+- 总内存资源
+- 已分配内存
+- 可用内存
+- 总 VCores
+- 已分配 VCores
+- 可用 VCores
+
+Nodes
+可以查看 worker1、worker2 是否正常注册。
+
+Applications
+可以查看 MapReduce 等应用的执行状态。
+例如：
+NEW
+NEW_SAVING
+SUBMITTED
+ACCEPTED
+RUNNING
+FINISHED
+FAILED
+KILLED
+
+这些是 YARN 应用可能经历的状态。
+
+八、实战：运行 MapReduce 任务，验证 YARN
+光是启动 ResourceManager 和 NodeManager 还不够。
+我们需要真正提交一个计算任务，验证 YARN 是否可以正常调度。
+本节使用 Hadoop 自带的 WordCount 示例。
+1. 准备测试数据
+在 master 上执行：
+cat > /root/wordcount.txt <<'EOF'
+hadoop spark hadoop
+hadoop yarn spark
+spark hadoop bigdata
+yarn bigdata hadoop
+EOF
+
+查看文件：cat /root/wordcount.txt
+
+2. 上传测试文件到 HDFS
+hdfs dfs -mkdir -p /input
+
+上传：hdfs dfs -put -f /root/wordcount.txt /input/
+
+查看：hdfs dfs -ls /input
+
+3. 执行 MapReduce 任务
+先确认示例 JAR 存在：ls /opt/hadoop/share/hadoop/mapreduce/hadoop-mapreduce-examples-3.4.2.jar
+清理以前的输出目录：hdfs dfs -rm -r -f /output
+提交任务：hadoop jar /opt/hadoop/share/hadoop/mapreduce/hadoop-mapreduce-examples-3.4.2.jar wordcount /input /output
+
+这个命令会：
+1. 向 YARN 提交 MapReduce 应用。
+2. ResourceManager 分配资源。
+3. 启动 ApplicationMaster。
+4. NodeManager 启动 Map 和 Reduce Container。
+5. 完成计算并将结果写入 HDFS。
+正常情况下，最后会看到：
+Map-Reduce Framework
+...
+completed successfully
+
+4. 查看计算结果
+执行：hdfs dfs -cat /output/part-r-00000
+预期结果：
+bigdata    2
+hadoop     4
+spark      3
+yarn       2
+
+实战验收
+如果能够得到正确的统计结果，说明：
+- HDFS 可以正常读取和写入数据。
+- ResourceManager 可以正常调度任务。
+- NodeManager 可以正常启动 Container。
+- MapReduce 可以在 YARN 上运行。
+- 计算结果可以写入 HDFS。
+这就证明你的 Hadoop 存储与计算集群已经打通。
+
+九、常用 YARN 运维命令
+这些命令建议整理到你的 WinLinuxTool Linux 命令库中。
+命令				简要说明
+start-yarn.sh			启动 YARN 集群
+stop-yarn.sh			停止 YARN 集群
+yarn node -list			查看集群节点
+yarn node -status 节点ID		查看指定节点状态
+yarn application -list		查看应用列表
+yarn application -list -appStates RUNNING	查看运行中的应用
+yarn application -status 应用ID	查看应用详细状态
+yarn application -kill 应用ID		终止指定应用
+yarn logs -applicationId 应用ID	查看应用运行日志
+yarn version			查看 YARN 版本
+jps				查看 Java 服务进程
+
+YARN 常见端口
+端口	服务			所在节点
+8088	ResourceManager Web UI	master
+8030	Scheduler		master
+8031	ResourceTracker		master
+8032	ResourceManager Client	master
+8033	ResourceManager Admin	master
+8042	NodeManager Web UI	worker1、worker2
+
+十、常见故障排查
+学习集群部署，必须掌握一些基本故障排查方法。
+问题1：NodeManager 没有启动
+执行：yarn node -list
+发现只有一个节点。
+
+排查：
+ssh worker1
+jps
+检查是否存在 NodeManager。
+
+再检查：cat /opt/hadoop/etc/hadoop/workers
+确认：
+worker1
+worker2
+
+问题2：NodeManager 启动了，但是节点没有注册
+检查：hostname
+检查：ping master
+检查 ResourceManager 是否运行：jps
+检查 worker 上的 YARN 日志：ls /opt/hadoop/logs/*nodemanager*
+
+重点查看 NodeManager 是否能够连接 master 的 8031 端口。
+
+问题3：MapReduce 任务提交后一直处于 ACCEPTED
+通常需要检查：
+1. 集群是否有足够的可用内存。
+2. NodeManager 是否正常注册。
+3. ResourceManager 是否有可分配资源。
+4. yarn-site.xml 是否正确配置。
+5. 是否正确配置 Shuffle 服务。
+查看：yarn node -list
+再打开：http://192.168.79.10:8088
+查看集群资源情况。
+
+特别提醒： Hadoop 默认的 YARN 内存配置可能与虚拟机实际内存不匹配。如果你的 Worker 只有 4GB 内存，可以考虑将 yarn.nodemanager.resource.memory-mb 设置为 2048，并合理调整调度器的最小、最大 Container 内存。不要直接把物理内存全部分配给 YARN。
+
+十一、本课知识验收
+下面这些问题，你应该能够独立回答。
+YARN 理论测试
+0/6 已答
+1. HDFS 和 YARN 分别负责什么？
+HDFS 管理计算，YARN 管理文件
+HDFS 管理存储，YARN 管理计算资源
+两者功能完全一样
+
+2. ResourceManager 通常部署在哪台服务器？
+master
+worker1
+worker2
+
+3. NodeManager 的主要职责是什么？
+管理整个集群
+管理本机资源和 Container
+管理 HDFS 元数据
+
+4. ApplicationMaster 是什么？
+固定运行在 master 的系统服务
+每个应用的协调管理进程
+HDFS 的存储进程
+
+5. YARN 默认 Web 管理端口是多少？
+9870
+8088
+9000
+
+6. 启动 YARN 集群使用哪个命令？
+start-dfs.sh
+start-yarn.sh
+hdfs namenode -format
+
+提交答案
+
+十二、本课最终集群架构
+学完第3课，你的 Hadoop 集群应该具备以下结构：
+Hadoop 3.4.2 集群
+
+master · 192.168.79.10
+管理节点
+NameNode（HDFS）
+ResourceManager（YARN）
+HDFS 数据访问 / YARN 资源调度
+
+worker1
+192.168.79.11
+DataNode
+NodeManager
+执行计算任务
+
+worker2
+192.168.79.12
+DataNode
+SecondaryNameNode
+NodeManager
+执行计算任务
+
+
+十三、下一课学习目标
+下一课 · 第4课
+MapReduce 编程原理与任务执行机制
+下一课我们将正式进入大数据计算环节。
+
+主要学习内容：
+1. MapReduce 编程模型。
+2. Map 阶段和 Reduce 阶段的工作原理。
+3. Shuffle、排序、分区机制。
+4. WordCount 案例代码分析。
+5. MapReduce Job 提交流程。
+6. MapReduce 任务在 YARN 上的执行过程。
+7. MapReduce 日志查看与故障排查。
+8. 编写并运行自己的 MapReduce 程序。
+实战目标： 自己编写一个 WordCount 程序，提交到 Hadoop 集群运行，并通过 YARN Web 页面观察任务执行过程。
+
+本节课最重要的知识总结：
+- HDFS：分布式存储。
+- YARN：分布式资源管理和任务调度。
+- ResourceManager：管理整个集群的资源。
+- NodeManager：管理单台 Worker 的资源。
+- ApplicationMaster：管理单个应用的执行。
+- Container：YARN 分配的计算资源单元。
+下一课我们就开始真正学习大数据计算，而不只是部署和管理集群。

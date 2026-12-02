@@ -1,0 +1,852 @@
+第2课：Hadoop 分布式集群部署 —— HDFS、NameNode、DataNode
+企业级大数据平台部署与运维课程第2课 / 共30课   本节课正式开始部署 Hadoop 分布式集群。
+第1课我们已经学习了大数据平台的整体架构、组件关系和资源规划。本节课开始动手操作，搭建 Hadoop 最核心的分布式存储系统：HDFS（Hadoop Distributed File System）。
+本节课不只是安装 Hadoop，还要理解企业中 HDFS 的运行机制、节点角色、数据块、副本机制以及常见故障排查。
+
+一、本课学习目标
+完成本节课后，你应该能够：
+1. 理解 Hadoop 的核心架构和 HDFS 工作原理。
+2. 掌握 NameNode、DataNode、SecondaryNameNode 的职责。
+3. 在 Linux 多节点环境中部署 Hadoop 集群。
+4. 配置 SSH 免密登录和 Hadoop 环境变量。
+5. 配置 HDFS 的核心配置文件。
+6. 启动、停止 Hadoop 集群。
+7. 使用 HDFS 命令上传、下载、查看和删除文件。
+8. 理解 HDFS 数据块、副本机制和安全模式。
+9. 掌握 HDFS 基本运维和故障排查。
+
+二、Hadoop 到底是什么？
+Apache Hadoop 是一个开源的大数据处理框架，主要用于大规模数据的分布式存储和计算。
+Hadoop 核心包含三个部分：
+	Hadoop分布式大数据处理框架
+HDFS		YARN		MapReduce
+分布式存储	资源管理		分布式计算
+
+组件		主要作用
+HDFS		把海量文件分散存储到多台服务器
+YARN		管理集群计算资源、调度任务
+MapReduce	分布式批处理计算框架
+注意：本节课重点部署 HDFS，YARN 和 MapReduce 后续再深入学习。
+
+三、HDFS 分布式存储架构
+HDFS 是 Hadoop 最重要的基础组件之一。
+假设企业有一个 1TB 的日志文件，如果仅仅存放在一台服务器上，会出现几个问题：
+- 单台硬盘容量有限。
+- 单台服务器故障可能造成数据不可用。
+- 单台服务器读写能力有限。
+- 数据规模增长后扩容困难。
+HDFS 的解决办法是：
+将大文件切分成多个数据块，分散存储到不同服务器，并通过副本机制保证数据可靠性。
+
+3.1 HDFS 架构图
+HDFS 主要有以下角色：
+节点			作用
+NameNode		管理文件系统元数据
+DataNode		存储真正的数据块
+SecondaryNameNode	定期辅助合并元数据检查点
+HDFS Client		客户端，负责访问 HDFS
+
+3.2 NameNode 是什么？
+NameNode 是 HDFS 的管理节点，可以理解为整个分布式文件系统的管理员。
+它主要负责：
+- 管理文件和目录的命名空间。
+- 记录文件被切分成了哪些数据块。
+- 记录数据块存储在哪些 DataNode 上。
+- 管理文件权限。
+- 管理数据块副本数量。
+- 监控 DataNode 的运行状态。
+举个例子：
+假设我们向 HDFS 上传一个文件：
+/company/logs/access.log
+
+NameNode 不会直接保存这个文件的全部内容，而是保存类似这样的元数据信息：
+文件路径：/company/logs/access.log
+文件大小：512MB
+数据块数量：4
+Block_01：
+    DataNode1
+    DataNode2
+    DataNode3
+Block_02：
+    DataNode1
+    DataNode2
+    DataNode3
+所以：
+NameNode 管理文件信息和数据块位置，DataNode 才是真正保存数据的地方。
+
+3.3 DataNode 是什么？
+DataNode 是 HDFS 的数据存储节点。
+主要负责：
+1. 保存实际的数据块。
+2. 接收客户端上传的数据。
+3. 向客户端提供数据读取服务。
+4. 根据 NameNode 指令复制、删除数据块。
+5. 定期向 NameNode 发送心跳和数据块报告。
+
+例如：一个简单的集群
+	NameNode管理元数据、监控 DataNode
+			↓
+DataNode 1	DataNode 2	DataNode 3	
+存储数据块	存储数据块	存储数据块
+
+3.4 SecondaryNameNode 是什么？
+这里有一个特别容易误解的知识点。
+SecondaryNameNode 并不是 NameNode 的实时备用节点！
+它主要负责：
+- 定期获取 NameNode 的 FsImage。
+- 获取 EditLog 日志。
+- 合并 FsImage 和 EditLog。
+- 生成新的检查点文件。
+它的主要作用是辅助 NameNode 管理元数据，减少 EditLog 无限增长带来的恢复压力。
+企业生产环境中，如果需要 NameNode 高可用（HA），通常使用 Active NameNode 和 Standby NameNode，而不是依赖 SecondaryNameNode。
+
+四、HDFS 数据块和副本机制
+这是本节非常重要的知识点。
+4.1 什么是 Block？
+HDFS 不会直接把整个文件当作一个整体存储，而是将文件切分成多个 Block（数据块）。
+
+例如：
+假设有一个 300MB 的文件，数据块大小设置为 128MB。
+那么：
+数据块	大小
+Block 1	128MB
+Block 2	128MB
+Block 3	44MB
+合计	300MB
+
+HDFS 默认 Block 大小通常是 128MB。
+可以通过以下配置调整：
+<property>
+    <name>dfs.blocksize</name>
+    <value>134217728</value>
+</property>
+这里的单位是字节，134217728 字节就是 128MB。
+
+4.2 什么是副本机制？
+HDFS 默认副本数量通常为 3。
+假设一个文件切分成了 3 个数据块，每个数据块都会保存多个副本。
+
+例如：
+Block A
+    DataNode1
+    DataNode2
+    DataNode3
+
+Block B
+    DataNode1
+    DataNode2
+    DataNode3
+
+如果 DataNode1 突然宕机：
+- DataNode2 仍然有数据副本。
+- DataNode3 仍然有数据副本。
+- HDFS 可以继续提供数据读取。
+- NameNode 可以安排重新复制，恢复目标副本数量。
+注意：副本数为 3，并不代表每个节点都必须有一个副本。HDFS 会根据机架感知策略等因素安排副本位置。
+
+五、规划本次 Hadoop 实验集群
+结合前面搭建的三节点 Rocky Linux 环境，我们采用三台服务器部署 Hadoop。
+本次采用 分布式部署模式（非伪分布式），三台机器都是真正独立的 Linux 节点。
+5.1 集群规划
+以下沿用之前 Kubernetes 实验环境的 IP 规划，实际操作前核对一下节点 IP。
+主机名	IP 地址	Hadoop 角色
+k8s-master	192.168.79.130	NameNode、DataNode
+k8s-node1	192.168.79.131	DataNode
+k8s-node2	192.168.79.132	DataNode、SecondaryNameNode
+
+为什么 Master 也安装 DataNode？
+因为企业集群中，NameNode 服务器也可以承担数据存储任务。本次实验为了充分利用三台服务器资源，让三台都运行 DataNode。
+Hadoop 三节点部署拓扑
+k8s-master
+NameNode + DataNode
+192.168.79.130
+
+k8s-node1
+DataNode
+192.168.79.131
+
+k8s-node2
+DataNode + SecondaryNameNode
+192.168.79.132
+
+这是教学用的普通 HDFS 集群，不是 NameNode 高可用架构。生产环境需要进一步设计 HA。
+
+5.2 软件版本规划
+本次使用：
+软件		版本
+操作系统		Rocky Linux 9.8
+Hadoop		3.4.2
+JDK		OpenJDK 11
+SSH		OpenSSH
+HDFS Block	128MB
+副本数量		3
+选择 Hadoop 3.x 而不是老旧的 Hadoop 2.x，避免使用过时的教程配置。
+
+5.3 部署目录规划
+三台机器统一使用：
+/opt/
+├── hadoop/
+│   └── hadoop-3.4.2/
+├── java/
+│   └── jdk-11/
+└── data/
+    └── hadoop/
+        ├── namenode/
+        └── datanode/
+
+其中：
+- /opt/hadoop：Hadoop 安装目录。
+- /opt/java：Java 安装目录。
+- /opt/data/hadoop/namenode：NameNode 元数据存储目录。
+- /opt/data/hadoop/datanode：DataNode 数据块存储目录。
+注意： 这次先使用现有三台虚拟机做实验。Hadoop 与 Kubernetes 都会占用 CPU、内存和磁盘资源，不建议在资源不足时同时运行全部组件。
+
+六、安装前环境准备
+以下命令需要在三台 Rocky Linux 机器上分别执行。
+6.1 设置主机名
+Master：
+hostnamectl set-hostname k8s-master
+
+Node1：
+hostnamectl set-hostname k8s-node1
+
+Node2：
+hostnamectl set-hostname k8s-node2
+
+执行：
+hostname
+查看主机名。
+
+6.2 配置 hosts
+三台机器都编辑：
+vi /etc/hosts
+加入：
+192.168.79.130 k8s-master
+192.168.79.131 k8s-node1
+192.168.79.132 k8s-node2
+
+测试：
+ping -c 3 k8s-master
+ping -c 3 k8s-node1
+ping -c 3 k8s-node2
+三台服务器之间必须能够通过主机名相互通信。
+
+6.3 安装 Java 环境
+Hadoop 依赖 Java，因此先安装 JDK。
+三台服务器都执行：
+dnf install -y java-11-openjdk-devel
+查看版本：java -version
+查看 Java 安装位置：readlink -f $(which java)
+查找 JAVA_HOME：dirname $(dirname $(readlink -f $(which javac)))
+Rocky Linux 9 中也可以检查：ls -d /usr/lib/jvm/*
+例如得到：/usr/lib/jvm/java-11-openjdk-11.0.x.x-*.el9.x86_64
+具体目录以实际安装结果为准。
+
+6.4 配置 Java 环境变量
+编辑：vi /etc/profile.d/java.sh  加入：
+export JAVA_HOME=/usr/lib/jvm/java-11-openjdk
+export PATH=$JAVA_HOME/bin:$PATH
+注意：如果实际 Java 目录不同，请替换成刚才查到的目录。
+
+执行：source /etc/profile.d/java.sh
+验证：
+echo $JAVA_HOME
+java -version
+javac -version
+
+6.5 配置 SSH 免密登录
+Hadoop 使用 SSH 在不同节点之间启动和管理服务。
+首先三台机器安装 SSH：
+dnf install -y openssh-server openssh-clients
+启动 SSH：
+systemctl enable --now sshd
+本次实验使用 root 用户简化部署，生产环境建议使用专用 Hadoop 运维账号，并限制 SSH 权限。
+在 Master 上生成密钥：
+ssh-keygen -t rsa -b 4096
+一路回车即可。
+分发公钥：
+ssh-copy-id root@k8s-master
+ssh-copy-id root@k8s-node1
+ssh-copy-id root@k8s-node2
+测试：
+ssh k8s-node1 hostname
+ssh k8s-node2 hostname
+如果不需要输入密码，说明免密登录成功。
+验收标准
+Master 可以免密 SSH 登录另外两台服务器，同时也可以登录自己。
+
+七、安装 Hadoop 3.4.2
+7.1 下载 Hadoop
+在 Master 上操作。
+下载地址：
+Apache Hadoop 官方发行版本Hadoop 3.4.2 二进制包：
+cd /opt
+wget https://archive.apache.org/dist/hadoop/common/hadoop-3.4.2/hadoop-3.4.2.tar.gz
+如果下载较慢，可以先下载到 Windows，再通过 WinLinuxTool 的 SFTP 功能上传到 Linux。
+解压：
+tar -zxvf hadoop-3.4.2.tar.gz
+创建软链接：
+ln -s /opt/hadoop-3.4.2 /opt/hadoop
+查看：
+ls -l /opt/hadoop
+
+7.2 分发 Hadoop 到其他节点
+在 Master 上执行：
+scp -r /opt/hadoop-3.4.2 root@k8s-node1:/opt/
+scp -r /opt/hadoop-3.4.2 root@k8s-node2:/opt/
+
+再分别在 Node1、Node2 执行：
+ln -s /opt/hadoop-3.4.2 /opt/hadoop
+注意：如果软链接已经存在，不要重复创建。
+
+7.3 配置 Hadoop 环境变量
+三台服务器都编辑：
+vi /etc/profile.d/hadoop.sh
+添加：
+export HADOOP_HOME=/opt/hadoop
+export HADOOP_CONF_DIR=$HADOOP_HOME/etc/hadoop
+
+export PATH=$PATH:$HADOOP_HOME/bin:$HADOOP_HOME/sbin
+
+加载：
+source /etc/profile.d/hadoop.sh
+验证：
+hadoop version
+正常应该看到：
+Hadoop 3.4.2
+
+八、配置 Hadoop 核心配置文件
+这是本节课最重要的实操部分。
+Hadoop 的主要配置文件位于：
+/opt/hadoop/etc/hadoop/
+
+主要包括：
+配置文件	作用
+core-site.xml	Hadoop 核心配置
+hdfs-site.xml	HDFS 配置
+workers		DataNode 工作节点列表
+hadoop-env.sh	Hadoop 环境变量
+mapred-site.xml	MapReduce 配置
+yarn-site.xml	YARN 配置
+
+本节主要修改前四个文件。
+8.1 配置 hadoop-env.sh
+Master 上编辑：
+vi /opt/hadoop/etc/hadoop/hadoop-env.sh
+找到或添加：
+export JAVA_HOME=/usr/lib/jvm/java-11-openjdk
+这里同样需要使用实际 JAVA_HOME。
+
+8.2 配置 core-site.xml
+编辑：
+vi /opt/hadoop/etc/hadoop/core-site.xml
+配置：
+<configuration>
+
+    <property>
+        <name>fs.defaultFS</name>
+        <value>hdfs://k8s-master:9000</value>
+    </property>
+
+    <property>
+        <name>hadoop.tmp.dir</name>
+        <value>/opt/data/hadoop/tmp</value>
+    </property>
+
+</configuration>
+
+解释：
+- fs.defaultFS：指定 HDFS 的默认访问地址。
+- hdfs://k8s-master:9000：NameNode RPC 服务地址。
+- hadoop.tmp.dir：Hadoop 临时文件目录。
+
+8.3 配置 hdfs-site.xml
+编辑：
+vi /opt/hadoop/etc/hadoop/hdfs-site.xml
+添加：
+<configuration>
+
+    <property>
+        <name>dfs.replication</name>
+        <value>3</value>
+    </property>
+
+    <property>
+        <name>dfs.blocksize</name>
+        <value>134217728</value>
+    </property>
+
+    <property>
+        <name>dfs.namenode.name.dir</name>
+        <value>file:///opt/data/hadoop/namenode</value>
+    </property>
+
+    <property>
+        <name>dfs.datanode.data.dir</name>
+        <value>file:///opt/data/hadoop/datanode</value>
+    </property>
+
+    <property>
+        <name>dfs.namenode.http-address</name>
+        <value>k8s-master:9870</value>
+    </property>
+
+</configuration>
+
+配置解释：
+参数			含义
+dfs.replication		数据块副本数
+dfs.blocksize		数据块大小
+dfs.namenode.name.dir	NameNode 元数据目录
+dfs.datanode.data.dir	DataNode 数据目录
+dfs.namenode.http-address	NameNode Web 管理界面
+
+这里特别注意：
+副本数设置为 3，需要至少有 3 个可用 DataNode，才能正常满足三副本存储要求。
+
+8.4 配置 workers
+编辑：
+vi /opt/hadoop/etc/hadoop/workers
+内容：
+k8s-master
+k8s-node1
+k8s-node2
+
+这个文件告诉 Hadoop 哪些机器需要启动 DataNode。
+
+8.5 创建数据目录
+三台服务器都执行：
+mkdir -p /opt/data/hadoop/tmp
+mkdir -p /opt/data/hadoop/datanode
+
+只有 Master 需要创建 NameNode 目录：
+mkdir -p /opt/data/hadoop/namenode
+
+本次实验使用 root 运行，所以目录所有者为 root。生产环境应该改用专用 Hadoop 用户。
+
+8.6 分发配置文件
+Master 上执行：
+scp /opt/hadoop/etc/hadoop/core-site.xml \
+root@k8s-node1:/opt/hadoop/etc/hadoop/
+
+scp /opt/hadoop/etc/hadoop/core-site.xml \
+root@k8s-node2:/opt/hadoop/etc/hadoop/
+
+分别分发其他配置文件：
+scp /opt/hadoop/etc/hadoop/hdfs-site.xml root@k8s-node1:/opt/hadoop/etc/hadoop/
+scp /opt/hadoop/etc/hadoop/hdfs-site.xml root@k8s-node2:/opt/hadoop/etc/hadoop/
+
+scp /opt/hadoop/etc/hadoop/hadoop-env.sh root@k8s-node1:/opt/hadoop/etc/hadoop/
+scp /opt/hadoop/etc/hadoop/hadoop-env.sh root@k8s-node2:/opt/hadoop/etc/hadoop/
+
+scp /opt/hadoop/etc/hadoop/workers root@k8s-node1:/opt/hadoop/etc/hadoop/
+scp /opt/hadoop/etc/hadoop/workers root@k8s-node2:/opt/hadoop/etc/hadoop/
+
+三台机器的配置必须一致。
+
+九、格式化 NameNode 并启动集群
+重要操作：格式化只在首次初始化时执行
+9.1 先创建专用 Hadoop 用户
+前面为了简化 SSH 演示使用了 root，但正式启动 Hadoop 时，建议使用普通用户。Hadoop 官方也不建议直接以 root 运行服务。
+
+三台机器分别执行：
+useradd -m -s /bin/bash hadoop
+
+为安装目录和数据目录授权：
+chown -R hadoop:hadoop /opt/hadoop-3.4.2
+chown -R hadoop:hadoop /opt/data/hadoop
+
+三台机器分别配置 Hadoop 用户的 SSH 免密登录。
+在 Master 上执行：
+su - hadoop
+
+生成密钥：
+ssh-keygen -t rsa -b 4096
+
+分发公钥：
+ssh-copy-id hadoop@k8s-master
+ssh-copy-id hadoop@k8s-node1
+ssh-copy-id hadoop@k8s-node2
+
+测试：
+ssh k8s-node1 hostname
+ssh k8s-node2 hostname
+
+确保 Hadoop 用户也能免密登录。
+
+9.2 格式化 NameNode
+首次启动之前，需要初始化 HDFS 文件系统。
+
+在 Master 上以 hadoop 用户执行：
+hdfs namenode -format
+
+如果出现类似：
+Storage directory ... has been successfully formatted
+
+说明格式化成功。
+特别提醒：
+- 第一次部署必须格式化。
+- 集群已经存储数据后，不能随意重新格式化。
+- 重新格式化可能导致 NameNode 元数据丢失，已有数据块也可能无法正常识别。
+
+9.3 启动 HDFS
+Master 上执行：
+start-dfs.sh
+
+这个脚本会根据配置自动启动：
+服务器		启动进程
+k8s-master	NameNode、DataNode
+k8s-node1	DataNode
+k8s-node2	DataNode、SecondaryNameNode
+
+9.4 检查 Java 进程
+三台服务器分别执行：
+jps
+
+预期结果：
+Master：
+NameNode
+DataNode
+Jps
+
+Node1：
+DataNode
+Jps
+
+Node2：
+DataNode
+SecondaryNameNode
+Jps
+
+如果看到这些进程，说明 HDFS 基本启动成功。
+注意：jps 只显示本机 Java 进程，不能代替集群健康状态检查。
+
+十、访问 Hadoop Web 管理界面
+Hadoop 提供了可视化 Web 管理界面。
+在 Windows 浏览器中访问：
+NameNode Web UI
+http://192.168.79.130:9870
+打开 Hadoop 管理界面 前提：NameNode 已启动，Windows 可以访问 Master 的 9870 端口。
+
+重点观察以下信息：
+页面信息			含义
+Configured Capacity	集群配置存储容量
+DFS Used	HDFS 		已使用容量
+DFS Remaining		HDFS 剩余容量
+Live Nodes		正常运行的 DataNode 数量
+Dead Nodes		已失联的 DataNode 数量
+Under-Replicated Blocks	副本不足的数据块
+Missing Blocks		丢失的数据块
+
+我们的目标是：
+- Live Nodes：3
+- Dead Nodes：0
+- Missing Blocks：0
+- Under-Replicated Blocks：0
+如果 DataNode 数量不是 3，先不要继续做数据测试，检查节点进程和日志。
+
+十一、HDFS 常用命令实战
+接下来我们实际操作 HDFS。
+注意：HDFS 命令和 Linux 本地文件系统命令不一样。
+HDFS 命令一般使用：
+hdfs dfs -命令
+
+11.1 查看 HDFS 根目录
+hdfs dfs -ls /
+
+11.2 创建目录
+hdfs dfs -mkdir -p /company/logs
+
+查看：
+hdfs dfs -ls /company
+
+11.3 创建测试文件
+在 Master 本地执行：
+mkdir -p /opt/testdata
+echo "Hadoop HDFS Test 001" > /opt/testdata/test1.txt
+echo "Hadoop Distributed Storage" > /opt/testdata/test2.txt
+echo "NameNode DataNode Block Replication" > /opt/testdata/test3.txt
+
+11.4 上传文件到 HDFS
+hdfs dfs -put /opt/testdata/test1.txt /company/logs/
+
+上传整个目录：
+hdfs dfs -put /opt/testdata /company/
+
+11.5 查看 HDFS 文件
+hdfs dfs -ls -R /company
+
+查看文件内容：
+hdfs dfs -cat /company/logs/test1.txt
+
+11.6 下载 HDFS 文件
+hdfs dfs -get /company/logs/test1.txt /opt/
+
+查看：
+cat /opt/test1.txt
+
+11.7 查看文件大小
+hdfs dfs -du -h /company
+
+查看整个 HDFS 使用情况：
+hdfs dfs -df -h /
+
+11.8 删除文件和目录
+删除文件：
+hdfs dfs -rm /company/logs/test1.txt
+
+删除目录：
+hdfs dfs -rm -r /company/testdata
+
+11.9 查看文件数据块信息
+hdfs fsck /company/logs/test2.txt -files -blocks -locations
+
+这条命令非常重要。
+它可以查看：
+- 文件是否健康。
+- 文件包含多少个 Block。
+- 每个 Block 的位置。
+- 数据块副本分布情况。
+
+十二、HDFS 副本机制实验
+这是本课最重要的动手实验之一。
+12.1 创建一个测试文件
+dd if=/dev/zero of=/opt/testdata/bigfile.bin bs=1M count=300
+
+生成一个 300MB 文件。
+上传：
+hdfs dfs -put /opt/testdata/bigfile.bin /company/logs/
+
+查看数据块信息：
+hdfs fsck /company/logs/bigfile.bin -files -blocks -locations
+
+因为文件大小为 300MB，Block 设置为 128MB，因此预计产生：
+- Block 1：128MB
+- Block 2：128MB
+- Block 3：44MB
+副本数设置为 3，因此正常情况下，每个数据块会保存 3 份副本。
+
+12.2 查看 DataNode 存储目录
+分别在三台机器执行：
+du -sh /opt/data/hadoop/datanode
+
+可以看到各节点本地存储的数据占用情况。
+
+也可以查看数据块文件：
+find /opt/data/hadoop/datanode -type f | head
+
+12.3 模拟 DataNode 故障
+先查看节点：
+hdfs dfsadmin -report
+
+然后在 Node1 上执行：
+su - hadoop
+
+停止 DataNode：
+hdfs --daemon stop datanode
+
+回到 Master 查看：
+hdfs dfsadmin -report
+
+等待 NameNode 检测到节点失联。
+你会发现：
+- Live DataNode 数量减少。
+- 相关数据块的可用副本数量减少。
+- 集群可能出现副本不足的情况。
+但是只要数据仍然有其他可用副本，文件通常仍然可以读取。
+
+12.4 恢复 DataNode
+Node1 执行：
+su - hadoop
+
+启动：
+hdfs --daemon start datanode
+
+Master 查看：
+hdfs dfsadmin -report
+
+等待节点重新注册，并观察副本恢复情况。
+
+实验目标
+理解 HDFS 如何通过数据块副本机制应对单个 DataNode 故障。
+注意：这是模拟单节点故障，不是 NameNode 高可用测试。
+
+十三、HDFS 常见运维命令
+命令			作用
+start-dfs.sh		启动 HDFS 集群
+stop-dfs.sh		停止 HDFS 集群
+hdfs dfsadmin -report	查看集群节点和容量
+hdfs dfsadmin -safemode get	查看安全模式状态
+hdfs dfsadmin -safemode enter	进入安全模式
+hdfs dfsadmin -safemode leave	退出安全模式
+hdfs fsck /		检查 HDFS 文件系统
+hdfs dfs -ls /		查看 HDFS 目录
+hdfs dfs -du -h /		查看目录容量
+hdfs dfs -count /		统计目录文件数量
+hdfs getconf -confKey fs.defaultFS	查看默认 HDFS 地址
+
+13.1 查看安全模式
+hdfs dfsadmin -safemode get
+HDFS 安全模式下，NameNode 会限制部分修改操作。
+
+13.2 查看集群状态
+hdfs dfsadmin -report
+
+13.3 检查文件系统
+hdfs fsck /
+如果出现：
+Status: HEALTHY
+说明文件系统检查正常。
+
+十四、常见故障排查
+故障现象			常见原因			排查方法
+NameNode 启动失败	配置错误、目录权限错误	查看 NameNode 日志
+DataNode 无法启动		JAVA_HOME 错误、目录权限错误	查看 DataNode 日志
+Live Nodes 为 0		SSH、网络或配置问题	检查主机名和节点连接
+DataNode 无法注册		NameNode 地址配置不一致	检查 core-site.xml
+HDFS 无法上传		安全模式、权限或空间不足	检查 safemode 和容量
+副本数量不足		DataNode 故障、节点不足	查看 fsck 和 report
+NameNode 格式化后数据异常	元数据与原数据目录不匹配	检查原始 NameNode 元数据
+
+14.1 查看 Hadoop 日志
+在各节点执行：
+ls -lh /opt/hadoop/logs/
+
+查看 NameNode 日志：
+tail - n 100 /opt/hadoop/logs/*namenode*.log
+
+查看 DataNode 日志：
+tail -n 100 /opt/hadoop/logs/*datanode*.log
+
+实时查看：
+tail -f /opt/hadoop/logs/*namenode*.log
+
+日志通常比反复重启服务更有价值。
+
+14.2 查看端口
+Master：
+ss -lntp | grep -E '8020|9000|9870'
+
+DataNode：
+ss -lntp | grep -E '9864|9866|9867'
+
+Hadoop 节点之间需要允许相应的 RPC 和数据传输端口通信。若 firewalld 开启，应按实际服务和节点来源设置规则，不要直接将所有端口暴露给不可信网络。
+
+十五、本课完整验收清单
+本节课不是只要安装成功就算完成，而是需要完成下面这些实际操作。
+Hadoop 第2课实操进度
+0/17
+[ ] 三台 Rocky Linux 主机名配置完成
+[ ] 三台机器 hosts 解析正常
+[ ] 三台机器 Java 环境正常
+[ ] Hadoop 用户 SSH 免密登录成功
+[ ] 三台机器 Hadoop 3.4.2 安装完成
+[ ] core-site.xml 配置完成
+[ ] hdfs-site.xml 配置完成
+[ ] workers 配置完成
+[ ] NameNode 格式化成功
+[ ] HDFS 三节点启动成功
+[ ] jps 能看到预期进程
+[ ] NameNode Web UI 可以访问
+[ ] Live DataNodes 数量为 3
+[ ] 成功上传和下载 HDFS 文件
+[ ] 成功查看文件 Block 和副本位置
+[ ] 完成 DataNode 停止和恢复实验
+[ ] hdfs fsck 检查正常
+重置验收进度
+
+十六、本课知识总结
+今天我们完成了 Hadoop HDFS 分布式存储集群的学习。
+把几个核心知识点再梳理一下：
+知识点		必须掌握的内容
+Hadoop		分布式大数据处理框架
+HDFS		分布式文件存储系统
+NameNode	管理元数据
+DataNode	存储实际数据块
+SecondaryNameNode	辅助元数据检查点合并
+Block		HDFS 文件数据块
+Replication	数据副本机制
+SafeMode	HDFS 安全模式
+Fsck		HDFS 文件系统检查
+
+再补充两个部署注意事项：
+1. 前面 core-site.xml 示例中的 RPC 地址建议统一使用 Hadoop 3.x 常用的 8020 端口。即：
+<property>
+    <name>fs.defaultFS</name>
+    <value>hdfs://k8s-master:8020</value>
+</property>
+
+同时在 hdfs-site.xml 中明确指定：
+<property>
+    <name>dfs.namenode.rpc-address</name>
+    <value>k8s-master:8020</value>
+</property>
+
+这样客户端地址和 NameNode RPC 监听地址保持一致。
+
+2. Hadoop 用户需要拥有 Hadoop 安装目录、数据目录的访问权限。不要直接使用 root 启动服务。
+官方参考文档：
+- Hadoop 3.4.2 集群部署官方文档
+- HDFS 用户指南
+- Hadoop 安装与配置指南
+
+十七、知识验收题
+第2课理论测试
+0/6 已作答
+1. HDFS 中哪个组件负责管理文件元数据？
+DataNode
+NameNode
+SecondaryNameNode
+YARN
+
+2. DataNode 主要负责什么？
+管理文件目录
+调度计算任务
+保存实际数据块
+管理集群资源
+
+3. Hadoop 默认数据块大小通常是多少？
+32MB
+64MB
+128MB
+256MB
+
+4. SecondaryNameNode 是 NameNode 的实时备用节点吗？
+是
+不是
+
+5. HDFS 默认副本数量通常是多少？
+1
+2
+3
+5
+
+6. 查看 HDFS 集群节点状态应该使用哪个命令？
+kubectl get nodes
+hdfs dfsadmin -report
+jps -report
+systemctl status hdfs
+
+提交答案
+
+十八、第3课学习目标
+下一课
+第3课：Hadoop YARN 集群部署与资源管理
+下一课主要学习内容：
+1. YARN 架构和工作原理。
+2. ResourceManager 资源管理节点。
+3. NodeManager 计算节点。
+4. ApplicationMaster 应用管理机制。
+5. Container 资源容器。
+6. 配置 yarn-site.xml。
+7. 配置 mapred-site.xml。
+8. 部署三节点 YARN 集群。
+9. 启动和停止 YARN。
+10. 通过 Web UI 查看任务和资源分配。
+11. 提交 MapReduce 任务进行分布式计算。
+12. YARN 常见故障排查。
+第3课最终目标：
+
+让三台 Linux 服务器不仅能分布式存储数据，还能利用 YARN 管理计算资源，为后续 Spark、Hive 等大数据组件提供基础运行环境。
+
+本课程的学习路线：先部署 HDFS，再部署 YARN，最后部署 Spark、Hive 等计算和分析组件。 不要急着一次安装所有软件，先把每个基础组件的部署、运行、监控和故障排查掌握扎实。

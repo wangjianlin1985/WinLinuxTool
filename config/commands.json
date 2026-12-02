@@ -3,7 +3,7 @@
   "settings": {
     "defaultShell": "powershell",
     "encoding": "auto",
-    "edgeHide": false,
+    "edgeHide": true,
     "closeToTray": true,
     "proxy": "",
     "proxies": "http://127.0.0.1:7890|http://127.0.0.1:10809|socks5://127.0.0.1:10808",
@@ -93,7 +93,7 @@
         },
         {
           "name": "git全局邮箱",
-          "cmd": "git config --global user.email \"xxx@qq.com\"",
+          "cmd": "git config --global user.email \"xxxxx@qq.com\"",
           "params": "",
           "desc": "设置 Git 的全局提交邮箱：",
           "shell": "cmd",
@@ -510,6 +510,15 @@
           "shell": "powershell",
           "danger": false,
           "stream": true
+        },
+        {
+          "name": "打开事件查看器",
+          "cmd": "eventvwr.msc",
+          "params": "",
+          "desc": "",
+          "shell": "cmd",
+          "danger": false,
+          "stream": false
         }
       ]
     },

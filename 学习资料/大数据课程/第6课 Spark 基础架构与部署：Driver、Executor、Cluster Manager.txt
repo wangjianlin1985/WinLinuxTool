@@ -1,0 +1,793 @@
+第6课：Spark 基础架构与部署
+学习内容：Driver、Executor、Cluster Manager、Spark Standalone 集群部署
+
+这一课开始进入大数据平台的另一个核心组件：Apache Spark。
+
+前面我们已经完成了 Hadoop 的基础部署与学习：
+- 第1课：大数据平台架构与环境准备
+- 第2课：Hadoop 分布式集群部署（HDFS）
+- 第3课：YARN 集群资源管理
+- 第4课：MapReduce 分布式计算
+- 第5课：Hive 数据仓库部署
+从本课开始，我们学习 Spark。它是目前大数据计算生态中非常重要的分布式计算引擎。
+
+本课不只是介绍概念，还要在你现有的三台 Linux 虚拟机上部署一个真正可以运行任务的 Spark 集群。
+
+一、本课学习目标
+完成本课后，你应该能够：
+1. 理解 Spark 的整体架构。
+2. 理解 Driver、Executor、Worker、Master 的作用。
+3. 理解 Spark Standalone、YARN、Kubernetes 三种运行模式。
+4. 在三台 Linux 上部署 Spark Standalone 集群。
+5. 使用 Spark Shell 执行分布式计算。
+6. 使用 Spark Web UI 查看任务执行情况。
+7. 理解 Spark 如何读取 Hadoop HDFS 数据。
+8. 掌握 Spark 集群常见故障排查方法。
+二、Spark 是什么？
+
+
+
+
+
+
+
+
+
+
+Apache Spark
+
+Apache Spark 是一个开源的分布式计算引擎，主要用于大规模数据处理、数据分析、ETL、机器学习和流式计算。
+
+官方网站：https://spark.apache.org/
+
+
+简单理解：
+
+Hadoop MapReduce 主要通过 Map 和 Reduce 两个阶段完成分布式计算，而 Spark 可以通过内存计算、DAG 执行计划等机制减少中间数据落盘，提高很多计算场景的执行效率。
+
+Spark 并不是 Hadoop 的替代品，而是可以与 Hadoop 配合使用。
+
+例如：
+企业大数据平台的典型架构
+数据来源
+
+业务数据库、日志、业务文件
+
+
+Hadoop HDFS
+
+负责分布式数据存储
+
+
+Apache Spark
+
+负责分布式数据计算、分析和处理
+
+
+Hive / 数据分析 / BI
+
+数据仓库、统计分析、报表展示
+
+
+这里需要记住：
+- HDFS：主要负责存储。
+- YARN：主要负责集群资源调度。
+- Spark：主要负责分布式计算。
+- Hive：主要负责数据仓库和 SQL 查询。
+三、Spark 核心架构
+这是本课最重要的理论部分。
+
+Spark 集群主要涉及以下几个角色：
+组件	作用
+Driver	应用程序的主控进程，负责任务规划和调度
+Executor	在工作节点上执行计算任务
+Master	Standalone 模式下的集群资源管理进程
+Worker	Standalone 模式下的工作节点管理进程
+Cluster Manager	为 Spark 应用分配集群资源的管理系统
+
+1. Driver（驱动程序）
+Driver 是 Spark 应用程序的核心控制者。
+
+主要职责：
+- 创建 SparkSession / SparkContext。
+- 将用户程序转换为执行计划。
+- 将作业拆分成 Stage 和 Task。
+- 调度 Task 到 Executor。
+- 监控任务执行状态。
+- 收集计算结果。
+例如：
+from pyspark.sql import SparkSessionspark = SparkSession.builder \    .appName("WordCount") \    .getOrCreate()df = spark.read.text("hdfs:///data/test.txt")df.show()spark.stop()
+
+
+
+当运行这个程序时，Driver 负责组织整个计算过程。
+2. Executor（执行器）
+Executor 是真正负责执行计算任务的进程。
+
+例如：
+
+你的 Spark 集群有两个 Worker：
+- worker1
+- worker2
+Spark 可以在两个节点上启动 Executor，分别执行分配到的计算任务。
+
+Executor 主要负责：
+1. 执行 Task。
+2. 缓存计算数据。
+3. 保存中间计算结果。
+4. 向 Driver 汇报执行状态。
+注意：
+
+Executor 不等于 Worker。
+
+Worker 是集群节点管理进程，而 Executor 是某个 Spark 应用在节点上启动的计算进程。
+
+一个 Worker 可以同时运行多个 Executor（具体取决于资源配置）。
+3. Master（集群主节点）
+在 Spark Standalone 模式下，Master 负责：
+- 管理 Worker 节点。
+- 管理集群可用 CPU 和内存。
+- 接收应用程序的资源申请。
+- 协调 Executor 的启动。
+注意：Spark Master 和 Hadoop NameNode 不是同一个东西。
+
+NameNode 管理 HDFS 元数据，Spark Master 管理 Spark Standalone 集群资源。
+4. Worker（工作节点）
+Worker 运行在 Spark 工作节点上。
+
+主要负责：
+- 向 Master 注册。
+- 汇报节点资源。
+- 启动 Executor。
+- 管理本机 Executor 进程。
+
+四、Spark 的三种集群运行模式
+Spark 并不是只能使用自己的 Master 管理集群，它还可以使用现有的资源管理平台。
+运行模式	资源管理者	适用场景
+Standalone	Spark Master	独立 Spark 集群
+YARN	Hadoop YARN	Hadoop 大数据平台
+Kubernetes	Kubernetes	容器化、云原生大数据平台
+
+1. Standalone 模式
+Spark 自己管理集群资源。
+
+架构如下：
+
+
+
+
+
+
+
+
+deeplearningnerds.com
+
+
+特点：
+- 不依赖 YARN。
+- 由 Spark Master 管理 Worker。
+- 部署简单。
+- 适合初学者搭建 Spark 集群。
+本课程先使用 Standalone 模式部署。
+2. YARN 模式
+Spark 使用 Hadoop 已经部署好的 YARN 资源管理系统。
+
+架构可以理解为：
+
+
+
+
+
+
+
+
+aws.amazon.com
+
+
+特点：
+- 不需要单独部署 Spark Master。
+- 使用 ResourceManager 管理资源。
+- 使用 NodeManager 管理节点上的容器。
+- Spark Executor 在 YARN Container 中运行。
+例如，你之前部署的 Hadoop YARN 集群：
+- master：ResourceManager
+- worker1：NodeManager
+- worker2：NodeManager
+Spark 可以直接使用这些资源。
+3. Kubernetes 模式
+Spark 也支持直接运行在 Kubernetes 集群上。
+
+
+
+
+
+
+
+
+capitalone.com
+
+
+例如：
+- Driver 运行在一个 Pod 中。
+- Executor 分别运行在多个 Pod 中。
+- Kubernetes 负责 Pod 调度和资源管理。
+你之前已经部署过三节点 Kubernetes 集群，后续我们还会学习这种模式。
+4. 三种模式有什么区别？
+这里有一个非常重要的学习安排：
+
+先学习 Standalone，再学习 YARN，最后学习 Kubernetes。
+
+因为你已经部署了 Hadoop YARN 和 Kubernetes，这样可以完整掌握 Spark 在不同集群管理平台上的部署方式，而不是只会一种。
+
+五、规划本次 Spark 集群
+我们继续使用之前规划的三台 Rocky Linux 主机，不需要重新创建虚拟机。
+Spark 集群网络规划
+master
+Master
+
+192.168.79.10
+Spark Master + Worker
+
+
+worker1
+Worker
+
+192.168.79.11
+Spark Worker + Executor
+
+
+worker2
+Worker
+
+192.168.79.12
+Spark Worker + Executor
+
+
+本次采用以下部署方案：
+项目	规划
+操作系统	Rocky Linux 9
+Spark	4.3.0
+Java	JDK 17
+集群模式	Standalone
+Master 节点	master
+Worker 节点	worker1、worker2
+Master RPC 端口	7077
+Master Web UI	8080
+Worker Web UI	8081、8082
+安装目录	/opt/spark
+
+Spark 4.x 使用 Scala 2.13，支持 Java 17。具体 Hadoop 客户端依赖还需要与你已经部署的 Hadoop 版本匹配。官方文档也提供针对不同 Hadoop 版本的预编译包。
+Spark 4.3.0 Documentation+1
+
+六、安装前的环境检查
+下面所有节点都需要执行。
+1. 检查主机名
+hostname
+
+
+分别应该返回：
+master
+worker1
+worker2
+
+
+2. 检查 hosts
+cat /etc/hosts
+
+
+确保三台机器都有：
+192.168.79.10 master
+192.168.79.11 worker1
+192.168.79.12 worker2
+
+
+3. 检查网络连通性
+在 master 上执行：
+ping -c 3 worker1
+ping -c 3 worker2
+
+
+4. 检查 Java
+java -version
+
+
+Spark 4.3.0 使用 JDK 17 可以运行。
+
+如果你的 Hadoop 已经使用 JDK 17，就不需要重复安装。
+
+检查环境变量：
+echo $JAVA_HOME
+
+
+5. 检查 Hadoop
+在 master 上执行：
+hadoop version
+
+
+再执行：
+hdfs dfs -ls /
+
+
+确保 Hadoop 正常运行。
+
+七、Spark 集群部署
+1. 下载 Spark 安装包
+先确定 Hadoop 版本，然后到 Apache 官方下载页面选择对应的预编译包：
+Apache Spark 官方下载页面建议选择 Spark 4.3.0、Scala 2.13，并选择与你 Hadoop 客户端兼容的预编译版本。
+
+下载后，假设文件名为：
+spark-4.3.0-bin-hadoop3.tgz
+
+
+注意：这里的文件名是示例，实际下载的包名以官方页面为准。
+
+在 master 上执行：
+cd /opt
+
+tar -zxvf spark-4.3.0-bin-hadoop3.tgz
+
+mv spark-4.3.0-bin-hadoop3 spark
+
+
+2. 配置环境变量
+编辑：
+vim /etc/profile.d/spark.sh
+
+
+写入：
+export SPARK_HOME=/opt/spark
+export PATH=$PATH:$SPARK_HOME/bin:$SPARK_HOME/sbin
+
+
+生效：
+source /etc/profile.d/spark.sh
+
+
+检查：
+spark-submit --version
+
+
+3. 配置 Spark 环境文件
+进入配置目录：
+cd /opt/spark/conf
+
+
+复制模板：
+cp spark-env.sh.template spark-env.sh
+
+
+编辑：
+vim spark-env.sh
+
+
+写入：
+export JAVA_HOME=/你的实际JDK安装路径
+
+export SPARK_MASTER_HOST=master
+export SPARK_MASTER_PORT=7077
+export SPARK_MASTER_WEBUI_PORT=8080
+
+export SPARK_WORKER_CORES=2
+export SPARK_WORKER_MEMORY=2g
+
+export HADOOP_CONF_DIR=$HADOOP_HOME/etc/hadoop
+
+
+其中：
+- SPARK_MASTER_HOST：指定 Master 主机。
+- SPARK_MASTER_PORT：Master 通信端口。
+- SPARK_WORKER_CORES：每个 Worker 提供给 Spark 的 CPU 核数。
+- SPARK_WORKER_MEMORY：每个 Worker 提供给 Spark 的内存。
+- HADOOP_CONF_DIR：让 Spark 能够找到 Hadoop 配置文件。
+注意：JAVA_HOME 必须填写真实路径，不要直接照抄示例。
+
+另外，如果 Hadoop 的 HADOOP_HOME 环境变量没有配置，应使用 Hadoop 实际安装路径。
+4. 配置 Worker 节点列表
+复制模板：
+cp workers.template workers
+
+
+编辑：
+vim workers
+
+
+写入：
+worker1
+worker2
+
+
+这里不需要写 master，因为我们将 master 同时作为 Master 和 Worker 来运行。
+
+最终集群有三个 Worker。
+5. 将 Spark 复制到另外两台机器
+在 master 上执行：
+scp -r /opt/spark root@worker1:/opt/
+scp -r /opt/spark root@worker2:/opt/
+
+
+然后分别在 worker1、worker2 上配置：
+vim /etc/profile.d/spark.sh
+
+
+内容与 master 一致：
+export SPARK_HOME=/opt/spark
+export PATH=$PATH:$SPARK_HOME/bin:$SPARK_HOME/sbin
+
+
+生效：
+source /etc/profile.d/spark.sh
+
+
+三台机器的 spark-env.sh、workers 和安装路径需要保持一致。
+
+八、启动 Spark 集群
+这里先采用手动启动方式，方便理解每个进程的作用。
+1. 在 master 启动 Master 服务
+/opt/spark/sbin/start-master.sh
+
+
+查看进程：
+jps
+
+
+应该看到：
+Master
+
+
+查看 Master Web UI：
+http://192.168.79.10:8080
+
+
+也可以在 Windows 浏览器访问这个地址。
+2. 在 master 启动一个 Worker
+/opt/spark/sbin/start-worker.sh spark://master:7077
+
+
+3. 在 worker1 启动 Worker
+/opt/spark/sbin/start-worker.sh spark://master:7077
+
+
+4. 在 worker2 启动 Worker
+/opt/spark/sbin/start-worker.sh spark://master:7077
+
+
+注意：这里 master 节点也运行一个 Worker，因此一共是三个 Worker。
+5. 检查集群状态
+在三台机器分别执行：
+jps
+
+
+预期结果：
+master
+Master
+Worker
+
+Master、Worker 两个 Java 进程
+
+worker1
+Worker
+
+worker2
+Worker
+
+在 Master Web UI 中应该能看到：
+- Workers：3
+- Cores：三个节点提供的 CPU 总数
+- Memory：三个节点提供给 Spark 的内存总量
+如果 Worker 没有注册成功，优先检查主机名解析、7077 端口、网络连通性和 Worker 日志。
+6. 查看 Web UI
+
+
+
+
+
+
+
+
+dzone.com
+
+
+访问：
+页面	地址
+Master Web UI	http://192.168.79.10:8080
+master Worker UI	http://192.168.79.10:8081
+worker1 Worker UI	http://192.168.79.11:8081
+worker2 Worker UI	http://192.168.79.12:8081
+
+如果无法访问，检查 Rocky Linux 防火墙及 VMware 网络连通性。
+
+九、运行 Spark 分布式计算任务
+集群部署成功之后，我们开始真正执行计算任务。
+1. 启动 Spark Shell
+在 master 上执行：
+spark-shell --master spark://master:7077
+
+
+进入 Spark Scala 交互环境。
+
+你会看到类似：
+Spark context available as 'sc'
+Spark session available as 'spark'
+
+
+这里：
+- sc：SparkContext。
+- spark：SparkSession。
+2. 执行第一个计算任务
+输入：
+val data = sc.parallelize(1 to 100000, 4)
+
+
+含义：
+- 创建 1 到 100000 的数据。
+- 将数据分成 4 个分区。
+- 交给 Spark 进行分布式处理。
+接着执行：
+data.count()
+
+
+结果：
+res0: Long = 100000
+
+
+3. 计算数据总和
+data.reduce(_ + _)
+
+
+结果：
+res1: Int = 5000050000
+
+
+这里演示的是 Spark RDD 的分布式计算。
+4. 查看分区数量
+data.getNumPartitions
+
+
+结果：
+4
+
+
+这说明我们创建了 4 个计算分区。
+5. 查看任务执行过程
+打开：
+http://192.168.79.10:8080
+
+
+再查看 Applications 页面。
+
+也可以打开 Spark Application 自己的 Web UI，默认端口通常为 4040。
+
+你可以观察：
+- Jobs：作业执行情况。
+- Stages：阶段划分。
+- Tasks：任务数量和执行情况。
+- Executors：执行器资源情况。
+- Storage：缓存数据情况。
+- Environment：运行配置。
+
+
+
+
+
+
+
+
+apache.github.io
+
+
+6. 退出 Spark Shell
+:quit
+
+
+
+十、提交一个 Spark 官方示例程序
+除了交互式 Shell，企业中更常见的是通过 spark-submit 提交任务。
+
+执行：
+spark-submit \
+  --class org.apache.spark.examples.SparkPi \
+  --master spark://master:7077 \
+  --executor-memory 1g \
+  --total-executor-cores 3 \
+  /opt/spark/examples/jars/spark-examples_2.13-4.3.0.jar \
+  100
+
+
+这个程序用于估算圆周率 π。
+
+参数说明：
+参数	含义
+--class	指定程序入口类
+--master	指定 Spark 集群地址
+--executor-memory	每个 Executor 的内存
+--total-executor-cores	整个应用使用的 CPU 核数
+100	计算精度参数
+
+注意：示例 JAR 文件名需要与你下载的 Spark 包实际文件名一致。
+
+运行成功后会输出类似：
+Pi is roughly 3.14...
+
+
+这就完成了一次真正提交到 Spark 集群的计算任务。
+
+十一、Spark 如何读取 Hadoop HDFS 数据？
+这是非常重要的内容。
+
+Spark 不仅可以计算内存中的数据，还可以读取 Hadoop HDFS 中的数据。
+
+假设你在 Hadoop 中已经存在：
+/data/test.txt
+
+
+先在 HDFS 中查看：
+hdfs dfs -ls /data
+
+
+然后重新启动：
+spark-shell --master spark://master:7077
+
+
+执行：
+val rdd = sc.textFile("hdfs:///data/test.txt")
+
+
+查看数据：
+rdd.collect()
+
+
+统计行数：
+rdd.count()
+
+
+这说明：
+
+HDFS 负责保存数据，Spark 负责读取和计算数据。
+
+这里有一个部署细节必须注意：
+1. 三台机器都需要能够访问 Hadoop 配置文件。
+2. Spark 必须能够加载兼容的 Hadoop 客户端依赖。
+3. 三台机器都必须能够访问 HDFS 的 NameNode 和 DataNode。
+4. 如果使用主机名，三台机器的 hosts 配置必须一致。
+官方文档说明，Spark 使用 Hadoop 客户端库访问 HDFS，也可以运行在 YARN 上。
+Spark 4.3.0 Documentation+1
+
+
+十二、Spark 常用运维命令
+以下是本课需要掌握的命令。
+命令	作用
+start-master.sh	启动 Spark Master
+stop-master.sh	停止 Spark Master
+start-worker.sh spark://master:7077	启动 Worker
+stop-worker.sh	停止 Worker
+start-all.sh	启动 Master 和配置文件中的 Workers
+stop-all.sh	停止整个 Standalone 集群
+spark-shell	启动 Scala Shell
+pyspark	启动 Python Shell
+spark-submit	提交 Spark 应用
+jps	查看 Java 进程
+
+注意：start-all.sh 和 stop-all.sh 通常需要 master 到各节点配置 SSH 免密登录。
+常见故障排查
+故障	排查方向
+Worker 无法注册	Master 地址、7077 端口、网络
+Executor 启动失败	内存、CPU、Java 环境
+HDFS 读取失败	Hadoop 配置、权限、网络
+Spark Shell 无法连接	Master 服务、URL
+Web UI 无法打开	防火墙、端口、服务状态
+
+查看日志：
+ls -lh /opt/spark/logs/
+
+
+查看 Master 日志：
+tail -f /opt/spark/logs/*Master*.out
+
+
+查看 Worker 日志：
+tail -f /opt/spark/logs/*Worker*.out
+
+
+
+十三、Spark 集群停止与重启
+停止整个集群，在 master 执行：
+/opt/spark/sbin/stop-worker.sh
+
+
+在 worker1、worker2 分别执行：
+/opt/spark/sbin/stop-worker.sh
+
+
+最后在 master 执行：
+/opt/spark/sbin/stop-master.sh
+
+
+重新启动时，按照第八节的顺序执行即可。
+
+如果希望以后通过 start-all.sh 一键启动，需要将 /opt/spark/conf/workers 修改为：
+master
+worker1
+worker2
+
+
+并配置 master 到三个节点的 SSH 免密登录。
+十四、本课知识验收
+下面这些问题你应该能够回答。
+第6课选择题
+0/4 已答
+
+1. Spark 中真正执行计算任务的是哪个组件？
+
+Driver
+
+Executor
+
+Master
+
+Worker
+
+
+
+2. Spark Standalone 模式由哪个组件管理集群资源？
+
+NameNode
+
+ResourceManager
+
+Spark Master
+
+DataNode
+
+
+
+3. Spark 如何读取 Hadoop HDFS 数据？
+
+必须先复制到本地
+
+通过 Hadoop 客户端库访问 HDFS
+
+只能使用 Hive
+
+不能读取 HDFS
+
+
+
+4. Spark Standalone 集群中，一个 Worker 可以运行什么？
+
+只能运行 Master
+
+可以运行多个 Executor
+
+只能运行 NameNode
+
+只能运行一个 Task
+
+
+提交答案
+十五、本课最终需要完成的实验
+- [ ] 三台机器成功安装 Spark。
+- [ ] master 成功启动 Master。
+- [ ] 三台机器成功启动 Worker。
+- [ ] Master Web UI 显示三个 Worker。
+- [ ] 成功启动 Spark Shell。
+- [ ] 成功执行 RDD 分布式计算。
+- [ ] 成功提交 SparkPi 示例程序。
+- [ ] Spark 成功读取 HDFS 文件。
+十六、下一课课程目标
+下一课 · 第7课
+Spark SQL 与 DataFrame 数据处理
+学习内容：
+1. RDD、DataFrame、Dataset 的区别。
+2. Spark SQL 核心架构。
+3. DataFrame 创建、读取和转换。
+4. Spark SQL 查询操作。
+5. CSV、JSON、Parquet 文件处理。
+6. Spark SQL 读取 Hive 数据仓库。
+7. Catalyst 查询优化器。
+8. Spark SQL 实战：统计 HDFS 中的业务数据。
+
+本课程的后续路线： 第7课 Spark SQL → 第8课 Spark Streaming / Structured Streaming → 第9课 Spark 性能优化与企业级综合实战。
+
+最终还会专门安排一节 Spark on YARN 实战，让你把本次 Standalone 集群与之前的 Hadoop YARN 集群联系起来。
+
+这节课先把 Standalone 集群部署成功，不要急着进入下一课

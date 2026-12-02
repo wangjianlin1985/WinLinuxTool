@@ -1,0 +1,839 @@
+第7课：Kali Linux 安全工具与系统管理
+网络安全与白帽黑客实战课程
+ 第7课
+
+
+本节课主要学习 Kali Linux 的系统管理和安全工具使用。
+
+前面第6课，我们已经搭建好了网络安全实验环境，包括 Kali Linux、Ubuntu 靶机以及 VMware 虚拟网络。
+
+从本节课开始，我们正式进入 Kali Linux 的实战操作阶段。
+
+本节课学习目标：
+1. 熟悉 Kali Linux 系统环境。
+2. 掌握 Kali Linux 常用系统管理命令。
+3. 掌握 APT 软件包管理。
+4. 了解 Kali Linux 常见安全工具。
+5. 学会安装、更新和管理安全工具。
+6. 为后续漏洞扫描、漏洞利用和渗透测试做准备。
+
+一、Kali Linux 是什么？
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+7
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Kali Linux 是一个专门面向网络安全、渗透测试和数字取证的 Linux 发行版。
+
+它基于 Debian Linux 开发，预装了大量安全测试工具。
+
+例如：
+工具	主要用途
+Nmap	网络扫描、端口发现
+Wireshark	网络抓包、流量分析
+Burp Suite	Web 安全测试
+Metasploit	漏洞验证与利用
+Hydra	网络服务口令安全测试
+John the Ripper	密码哈希审计
+sqlmap	SQL 注入检测与验证
+Gobuster	目录与路径枚举
+Nikto	Web 服务器安全扫描
+Aircrack-ng	无线网络安全审计
+
+注意：这些工具并不是 Kali 独有的，很多也可以安装在其他 Linux 发行版上。
+
+Kali 的优势在于它将大量安全工具进行了整合。
+二、Kali Linux 系统环境
+2.1 查看系统版本
+执行：
+cat /etc/os-release
+
+
+可以看到类似：
+PRETTY_NAME="Kali GNU/Linux Rolling"
+NAME="Kali GNU/Linux"
+VERSION_ID="2026.x"
+ID=kali
+
+
+这里重点关注：
+- NAME：系统名称。
+- VERSION_ID：系统版本。
+- ID：发行版标识。
+还可以执行：
+uname -a
+
+
+查看 Linux 内核版本、系统架构等信息。
+2.2 查看当前登录用户
+whoami
+
+
+查看当前用户名。
+id
+
+
+查看当前用户的 UID、GID 和所属用户组。
+
+例如：
+uid=1000(kali) gid=1000(kali) groups=1000(kali),...
+
+
+Kali 默认普通用户通常是 kali，并不是 root。
+2.3 普通用户与 root 用户
+Linux 有两种常见的操作身份：
+用户	权限
+普通用户 kali	日常操作，权限受限
+root	系统最高管理员权限
+
+普通用户执行：
+sudo apt update
+
+
+这里的 sudo 表示临时使用管理员权限执行命令。
+
+如果需要进入 root Shell：
+sudo -i
+
+
+此时：
+whoami
+
+
+输出：
+root
+
+
+退出 root：
+exit
+
+
+特别注意：
+
+不建议长期使用 root 运行所有程序。
+
+因为 root 拥有系统最高权限，一旦误操作，可能直接破坏系统。
+2.4 查看 IP 地址
+ip addr
+
+
+查看网络接口和 IP 地址。
+
+查看路由：
+ip route
+
+
+查看 DNS：
+cat /etc/resolv.conf
+
+
+查看网络连通性：
+ping -c 4 192.168.79.21
+
+
+这里的 192.168.79.21 是我们实验环境中的 Ubuntu 靶机地址。
+2.5 查看系统资源
+查看 CPU：
+lscpu
+
+
+查看内存：
+free -h
+
+
+查看磁盘：
+df -h
+
+
+查看磁盘分区：
+lsblk
+
+
+查看运行进程：
+ps aux
+
+
+实时查看进程：
+top
+
+
+如果安装了 htop：
+htop
+
+
+
+三、Kali Linux 文件系统管理
+Kali Linux 和 Rocky Linux、Ubuntu 一样，遵循 Linux 文件系统目录结构。
+目录	用途
+/	根目录
+/root	root 用户家目录
+/home/kali	kali 用户家目录
+/etc	系统配置文件
+/usr/bin	常用程序
+/usr/sbin	系统管理程序
+/var/log	系统日志
+/tmp	临时文件
+/opt	可选软件安装目录
+/usr/share	程序共享数据、工具资源
+
+常用文件管理命令：
+pwd
+
+
+查看当前目录。
+ls -lah
+
+
+查看文件详细信息。
+cd /home/kali
+
+
+切换目录。
+mkdir test
+
+
+创建目录。
+touch test.txt
+
+
+创建文件。
+cp test.txt test2.txt
+
+
+复制文件。
+mv test.txt test3.txt
+
+
+移动或重命名文件。
+rm test3.txt
+
+
+删除文件。
+chmod 755 test2.txt
+
+
+修改文件权限。
+chown kali:kali test2.txt
+
+
+修改文件所有者和所属组。
+
+这些都是后续使用安全工具时经常需要掌握的基础操作。
+
+四、APT 软件包管理
+这是本节课非常重要的内容。
+
+Kali Linux 基于 Debian，因此使用 APT 软件包管理系统。
+
+APT 可以帮助我们：
+- 安装软件。
+- 更新软件。
+- 卸载软件。
+- 查询软件。
+- 解决软件依赖关系。
+4.1 更新软件源列表
+sudo apt update
+
+
+注意：
+
+apt update 并不是升级软件。
+
+它只是从软件仓库获取最新的软件包索引信息。
+
+可以理解为：
+本地软件列表
+      |
+      v
+联系软件仓库
+      |
+      v
+下载最新软件索引
+      |
+      v
+更新本地软件列表
+
+
+4.2 升级系统软件
+sudo apt upgrade
+
+
+升级已经安装的软件包。
+
+如果想进行更完整的系统升级：
+sudo apt full-upgrade
+
+
+full-upgrade 在必要时可以安装新依赖或删除冲突的软件包。
+
+所以升级前建议检查变更列表，不要盲目确认。
+4.3 安装软件
+例如安装 htop：
+sudo apt install htop
+
+
+安装完成后：
+htop
+
+
+就可以启动程序。
+
+再比如：
+sudo apt install nmap
+
+
+安装 Nmap。
+sudo apt install wireshark
+
+
+安装 Wireshark。
+4.4 卸载软件
+sudo apt remove htop
+
+
+卸载软件，但保留部分配置文件。
+
+如果希望连同系统配置文件一起删除：
+sudo apt purge htop
+
+
+清理不再需要的依赖：
+sudo apt autoremove
+
+
+4.5 搜索软件
+apt search nmap
+
+
+搜索软件包。
+
+查询软件包详细信息：
+apt show nmap
+
+
+查看软件是否安装：
+dpkg -l nmap
+
+
+查看软件安装位置：
+which nmap
+
+
+例如：
+/usr/bin/nmap
+
+
+4.6 查看软件仓库配置
+cat /etc/apt/sources.list
+
+
+Kali 新版本还可能使用：
+cat /etc/apt/sources.list.d/kali.sources
+
+
+这里配置的是软件仓库地址。
+
+例如 Kali 官方软件仓库：
+http://http.kali.org/kali
+
+
+如果软件仓库配置错误，可能导致：
+- 无法更新软件列表。
+- 软件安装失败。
+- 软件包版本冲突。
+- 无法找到指定的软件包。
+建议： 你的 Kali 虚拟机先使用官方软件源，确认更新正常后再考虑更换国内镜像。
+
+五、Kali Linux 常见安全工具
+下面认识几个后续课程会大量使用的工具。
+
+
+
+
+
+
+
+
+
+
+1. Nmap
+
+网络扫描工具。
+
+用途：主机发现、端口扫描、服务识别。
+
+例如：
+nmap -sV 192.168.79.21
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+2. Wireshark
+
+网络抓包工具。
+
+用途：分析 TCP、UDP、HTTP、DNS 等网络流量。
+wireshark
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+3. Burp Suite
+
+Web 安全测试工具。
+
+用途：拦截 HTTP 请求、修改参数、分析 Web 漏洞。
+
+
+
+
+
+
+
+
+
+
+
+
+
+4. Metasploit
+
+漏洞验证与利用框架。
+
+用途：漏洞验证、Exploit 模块、Payload 模块等。
+
+
+
+
+
+
+
+
+
+
+
+
+
+5. Gobuster
+
+Web 目录和文件枚举工具。
+
+用途：发现网站隐藏目录、文件和虚拟主机。
+
+
+
+
+
+
+
+
+
+
+
+
+
+6. sqlmap
+
+SQL 注入检测与验证工具。
+
+用途：自动化检测 Web 应用中的 SQL 注入问题。
+
+
+
+这些工具不需要现在全部深入学习。
+
+后续会有专门课程逐一讲解。
+六、Kali Linux 工具管理
+6.1 查看 Kali 已安装的安全工具
+ls /usr/share/
+
+
+很多安全工具会在这里保存相关资源。
+
+查看 Nmap：
+which nmap
+
+
+查看 Nmap 版本：
+nmap --version
+
+
+查看 Metasploit 版本：
+msfconsole --version
+
+
+6.2 安装 Kali 工具分类包
+Kali 提供了一些工具集合包。
+
+例如：
+sudo apt install kali-tools-top10
+
+
+安装 Kali 常见十大工具集合。
+
+如果想了解 Kali 提供的其他工具分类：
+apt search kali-tools
+
+
+注意：工具集合可能会安装大量依赖，占用较多磁盘空间。
+
+建议你的 VMware Kali 虚拟机先按需安装，不要一次安装所有工具。
+6.3 查看软件包依赖关系
+例如：
+apt depends nmap
+
+
+查看 Nmap 依赖哪些软件包。
+
+为什么需要依赖？
+
+例如：
+Nmap
+ |
+ +---- libpcap
+ |
+ +---- libssl
+ |
+ +---- libc
+
+
+Nmap 本身可能需要调用其他动态库才能正常运行。
+
+APT 会自动处理这些依赖关系。
+
+七、Kali Linux 服务管理
+Linux 使用 systemd 管理系统服务。
+
+常用命令：
+
+查看 SSH 服务状态：
+sudo systemctl status ssh
+
+
+启动 SSH：
+sudo systemctl start ssh
+
+
+停止 SSH：
+sudo systemctl stop ssh
+
+
+设置开机启动：
+sudo systemctl enable ssh
+
+
+取消开机启动：
+sudo systemctl disable ssh
+
+
+立即启动并设置开机启动：
+sudo systemctl enable --now ssh
+
+
+查看系统服务：
+systemctl list-units --type=service
+
+
+这里举 SSH 服务作为例子。
+
+如果想从 Windows 使用 SSH 连接 Kali，可以在 Kali 中启动 SSH 服务，并确认 VMware 网络连通及防火墙规则允许访问。
+
+不过不建议为了方便而让所有服务默认开机启动。
+
+八、本节实战：Kali 安全工具准备
+现在开始动手操作。
+
+我们使用之前搭建的 VMware 网络环境。
+本次实验网络拓扑
+
+
+
+
+
+
+
+
+linkedin.com
+
+
+设备	IP 地址	作用
+Kali Linux	192.168.79.20	安全测试机
+Ubuntu 靶机	192.168.79.21	实验目标
+VMware VMnet8	192.168.79.0/24	NAT 实验网络
+
+以上按本课程实验规划使用，具体以虚拟机实际网卡配置为准。
+
+8.1 检查 Kali 网络
+ip addr
+
+
+确认 Kali IP 地址。
+
+然后：
+ping -c 4 192.168.79.21
+
+
+如果能够收到响应，说明 Kali 与 Ubuntu 靶机网络连通。
+8.2 更新软件列表
+sudo apt update
+
+
+8.3 安装常用工具
+sudo apt install -y \
+nmap \
+wireshark \
+htop \
+curl \
+wget \
+git \
+net-tools \
+dnsutils \
+traceroute
+
+
+这些工具分别用于：
+工具	用途
+nmap	网络扫描
+wireshark	网络抓包
+htop	进程监控
+curl	HTTP 请求测试
+wget	文件下载
+git	代码版本管理
+net-tools	网络管理工具集
+dnsutils	DNS 查询
+traceroute	路由跟踪
+
+8.4 检查安装结果
+nmap --version
+
+
+curl --version
+
+
+dig --version
+
+
+htop --version
+
+
+8.5 对自己的靶机进行一次简单扫描
+执行：
+nmap -sV 192.168.79.21
+
+
+参数解释：
+- nmap：启动扫描工具。
+- -sV：识别开放端口对应的服务及版本。
+- 192.168.79.21：指定扫描目标。
+可能看到：
+PORT     STATE SERVICE VERSION
+22/tcp   open  ssh     OpenSSH
+80/tcp   open  http    Apache httpd
+
+
+这表示目标主机开放了 SSH 和 HTTP 服务。
+
+具体结果以你的 Ubuntu 靶机实际情况为准。
+
+只对自己的实验靶机进行扫描。
+
+九、本节课练习题
+下面做几道题，检查一下是否掌握。
+课堂测验
+5/5 已作答
+
+1. Kali Linux 基于哪个 Linux 发行版开发？
+
+A. Red Hat
+
+B. Debian
+
+C. Arch Linux
+
+D. Gentoo
+
+回答正确
+
+Kali Linux 基于 Debian 开发，使用 APT 软件包管理系统。
+
+
+
+2. apt update 的主要作用是什么？
+
+A. 升级所有软件
+
+B. 更新软件包索引
+
+C. 卸载软件
+
+D. 清理磁盘
+
+回答正确
+
+apt update 更新本地软件包索引，不等于升级已安装软件。
+
+
+
+3. 哪个命令可以临时使用管理员权限执行命令？
+
+A. chmod
+
+B. chown
+
+C. sudo
+
+D. grep
+
+回答正确
+
+sudo 可以以授权用户身份执行管理员权限操作。
+
+
+
+4. 哪个工具主要用于网络端口扫描？
+
+A. Wireshark
+
+B. Nmap
+
+C. Burp Suite
+
+D. John
+
+回答正确
+
+Nmap 主要用于主机发现、端口扫描和服务识别。
+
+
+
+5. systemctl enable ssh 的作用是什么？
+
+A. 停止 SSH
+
+B. 删除 SSH
+
+C. 设置 SSH 开机启动
+
+D. 查看 SSH 日志
+
+回答正确
+
+enable 设置服务开机启动；start 才是立即启动服务。
+
+
+得分：100/100
+重新答题
+
+十、本节课知识总结
+本节课我们学习了：
+知识点	掌握内容
+Kali 系统环境	系统版本、用户、权限
+Linux 基础管理	文件、目录、权限
+网络管理	IP、路由、DNS
+APT 软件管理	update、upgrade、install、remove
+安全工具	Nmap、Wireshark、Burp Suite 等
+服务管理	systemctl
+实战操作	安装工具、扫描 Ubuntu 靶机
+
+本节课最重要的是： 熟悉 Kali Linux 的使用方式，能够独立安装和管理安全工具。后续学习漏洞扫描和渗透测试时，就不需要再花时间熟悉基础环境。
+
+十一、下一课学习安排
+下一课 · 第8课
+漏洞原理与漏洞扫描
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+11
+
+
+
+
+
+
+
+
+
+
+
+主要学习内容：
+1. 什么是漏洞？漏洞产生的原因。
+2. CVE、CWE、CVSS 分别是什么？
+3. 常见漏洞类型：弱口令、SQL 注入、XSS、RCE。
+4. 漏洞扫描与漏洞利用的区别。
+5. OpenVAS / Greenbone 漏洞扫描器。
+6. 使用漏洞扫描器扫描自己的 Ubuntu 靶机。
+7. 分析漏洞扫描报告，判断漏洞风险等级。
+下一课目标： 不仅能够发现目标主机开放了哪些端口，还能够进一步发现目标系统可能存在什么安全漏洞。

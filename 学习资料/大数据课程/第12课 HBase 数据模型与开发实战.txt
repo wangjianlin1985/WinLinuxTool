@@ -1,0 +1,993 @@
+第12课：HBase 数据模型与开发实战
+大数据平台课程 · 第12课
+ 理论 + 实操
+
+
+本节课我们从上一课的 HBase 单机部署继续学习，重点是理解 HBase 到底如何存储数据，以及 Java、Spark 程序如何读写 HBase。
+
+本节课的核心内容：
+1. Namespace：命名空间
+2. Table：表
+3. Region：数据分区
+4. RowKey：行键设计
+5. Column Family：列族
+6. HBase Shell 数据操作
+7. Java API 开发
+8. Spark 与 HBase 集成
+先明确一个概念：HBase 不是传统关系型数据库。
+
+MySQL 里面我们习惯这样设计：
+CREATE TABLE users (
+    id INT PRIMARY KEY,
+    name VARCHAR(50),
+    age INT,
+    address VARCHAR(100)
+);
+
+
+HBase 虽然也有表、行、列，但是底层存储和查询方式完全不同。
+
+一、HBase 数据模型
+1. HBase 数据模型整体结构
+HBase 的数据组织结构可以理解为：
+Namespace（命名空间）
+
+例如：shop、system
+
+
+Table（数据表）
+
+例如：shop:users、shop:orders
+
+
+Region（数据分区）
+
+一张表可以拆分成多个 Region
+
+
+Row（数据行）
+
+通过 RowKey 唯一定位一行
+
+
+Column Family：info
+
+name、age、address
+
+
+Column Family：contact
+
+phone、email
+
+
+
+
+注意：Region 是表在物理存储和分布式管理上的分区，不是数据行下面的一个逻辑字段。
+2. Namespace（命名空间）
+Namespace 可以理解为数据库中的逻辑分组。
+
+例如，我们开发一个电商系统：
+Namespace	用途
+shop	电商业务
+log	日志数据
+system	系统数据
+
+创建命名空间：
+create_namespace 'shop'
+
+
+查看所有命名空间：
+list_namespace
+
+
+查看命名空间信息：
+describe_namespace 'shop'
+
+
+删除命名空间：
+drop_namespace 'shop'
+
+
+注意：删除 Namespace 前，必须先删除其中的表。
+3. Table（表）
+HBase 的表与 MySQL 的表有相似之处，但列的组织方式不同。
+
+例如创建一张用户表：
+create 'shop:users', 'info', 'contact'
+
+
+这里：
+- shop：Namespace。
+- users：表名。
+- info：列族。
+- contact：列族。
+查看表：
+list
+
+
+查看表结构：
+describe 'shop:users'
+
+
+注意：HBase 创建表时，必须定义至少一个列族，但不需要预先定义每个具体列。
+4. Column Family（列族）
+这是 HBase 非常重要的概念。
+
+假设用户数据如下：
+RowKey	info:name	info:age	contact:phone
+1001	张三	25	13800000001
+1002	李四	28	13800000002
+1003	王五	30	13800000003
+
+其中：
+- info 是列族。
+- name、age 是列限定符（Qualifier）。
+- contact 是另一个列族。
+- phone 是列限定符。
+HBase 中完整的列名称是：
+列族:列限定符
+
+
+例如：
+info:name
+info:age
+contact:phone
+
+
+与 MySQL 最大的区别：
+
+MySQL 通常需要提前定义每一个字段，而 HBase 只需要提前定义列族。
+
+例如，你可以直接写入一个以前不存在的列：
+info:gender
+
+
+不需要执行 ALTER TABLE。
+
+这就是 HBase 的稀疏列设计。
+
+二、Region：HBase 如何实现分布式存储？
+这是理解 HBase 分布式架构的重点。
+
+假设我们创建了一张用户表：
+shop:users
+
+
+刚开始数据量很小：
+RowKey	用户名
+1001	张三
+1002	李四
+1003	王五
+1004	赵六
+1005	钱七
+
+最初可能只有一个 Region。
+
+
+
+
+
+
+
+
+leonlibraries.github.io
+
+
+随着数据越来越多，HBase 会将 Region 分裂（Split）。
+
+例如：
+最初：一个 Region
+Region A
+
+1001 ~ 1005
+
+数据增长，自动分裂
+
+分裂后：两个 Region
+Region A
+
+1001 ~ 1003
+
+
+Region B
+
+1004 ~ 1005
+
+
+
+
+如果 HBase 部署在多个 RegionServer 上：
+- Region A 可以放在 RegionServer 1。
+- Region B 可以放在 RegionServer 2。
+- 两台服务器共同提供数据访问服务。
+这样就实现了数据的分布式存储和访问。
+Region 和 RegionServer 的区别
+名称	作用
+Region	表的数据分区
+RegionServer	管理和处理 Region 的服务器
+HMaster	管理集群、协调 Region 分配
+ZooKeeper	协调集群状态、帮助服务发现等
+
+注意：Region 不等于 RegionServer。一台 RegionServer 可以管理多个 Region。
+
+5. RowKey（行键）
+RowKey 是 HBase 最重要的设计之一。
+
+它相当于 MySQL 的主键，用于唯一标识一行数据。
+
+例如：
+RowKey	info:name	info:age
+1001	张三	25
+1002	李四	28
+1003	王五	30
+
+查询 RowKey 为 1001 的数据：
+get 'shop:users', '1001'
+
+
+HBase 会根据 RowKey 定位数据，而不是像 MySQL 一样依赖传统的 SQL 索引执行任意字段查询。
+RowKey 有什么设计要求？
+假设电商平台有 1 亿条订单数据。
+
+我们设计订单 RowKey：
+202611120001
+202611120002
+202611120003
+
+
+这种设计有一个问题：所有新订单都集中在 RowKey 的末尾区域。
+
+如果写入量非常大，可能导致某个 RegionServer 负载过高，这叫做 热点问题（Hotspotting）。
+
+常见解决方法：
+
+方法一：反转 RowKey
+
+例如：
+100001
+100002
+100003
+
+
+反转后：
+100001 -> 100001
+100002 -> 200001
+100003 -> 300001
+
+
+这里仅仅是示意，实际应根据 ID 结构选择反转规则。
+
+方法二：加盐（Salting）
+
+在 RowKey 前面增加一个前缀：
+00_202611120001
+01_202611120002
+02_202611120003
+03_202611120004
+
+
+这样数据可以更均匀地分散到不同 Region。
+
+方法三：使用业务组合键
+
+例如：
+用户ID_订单时间_订单ID
+
+
+1001_202611120001_001
+1001_202611120002_002
+1002_202611120001_003
+
+
+这样方便按照用户 ID 设计查询范围。
+RowKey 设计总结
+设计方式	使用场景
+用户ID	根据用户查询
+订单ID	根据订单查询
+用户ID+时间	查询用户历史订单
+时间+随机前缀	大规模时间序列数据
+Salt+业务ID	分散写入热点
+
+记住：HBase 的数据按照 RowKey 的字典序排列，因此 RowKey 的设计直接影响查询效率和写入性能。
+6. HBase Cell（单元格）与数据版本
+HBase 的数据实际上比普通表格多一个维度：时间戳。
+
+一个 Cell 可以理解为：
+RowKey + Column Family + Qualifier + Timestamp
+
+
+例如：
+RowKey: 1001
+Column Family: info
+Qualifier: name
+Timestamp: 1730000000000
+Value: 张三
+
+
+同一个单元格可以保存多个版本：
+RowKey	列	Timestamp	Value
+1001	info:name	300	张三
+1001	info:name	200	小张
+1001	info:name	100	Zhang
+
+默认读取最新版本。
+
+这也是 HBase 与 MySQL 的一个重要区别。
+
+三、HBase Shell 数据操作实战
+下面开始真正操作。
+
+我们使用上一课安装的 HBase 单机环境。
+
+假设 HBase Shell 已经可以正常进入：
+hbase shell
+
+
+1. 创建 Namespace
+create_namespace 'shop'
+
+
+2. 创建用户表
+create 'shop:users', 'info', 'contact'
+
+
+3. 插入数据
+put 'shop:users', '1001', 'info:name', '张三'
+
+put 'shop:users', '1001', 'info:age', '25'
+
+put 'shop:users', '1001', 'contact:phone', '13800000001'
+
+
+插入第二条：
+put 'shop:users', '1002', 'info:name', '李四'
+
+put 'shop:users', '1002', 'info:age', '28'
+
+put 'shop:users', '1002', 'contact:phone', '13800000002'
+
+
+4. 查询单行数据
+get 'shop:users', '1001'
+
+
+只查询指定列：
+get 'shop:users', '1001', 'info:name'
+
+
+5. 查询整张表
+scan 'shop:users'
+
+
+限制返回数量：
+scan 'shop:users', {LIMIT => 10}
+
+
+6. 范围查询
+查询 RowKey 在 1001 到 1003 之间的数据：
+scan 'shop:users', {
+  STARTROW => '1001',
+  STOPROW => '1003'
+}
+
+
+注意：STOPROW 不包含结束值。
+7. 修改数据
+put 'shop:users', '1001', 'info:age', '26'
+
+
+这里并不是像 MySQL 那样执行 UPDATE。
+
+HBase 的 put 会写入新的 Cell 版本，默认查询时显示最新值。
+8. 删除数据
+删除指定列：
+delete 'shop:users', '1001', 'info:age'
+
+
+删除整行：
+deleteall 'shop:users', '1001'
+
+
+9. 查看表结构
+describe 'shop:users'
+
+
+10. 统计记录数
+count 'shop:users'
+
+
+11. 删除表
+删除表之前需要禁用：
+disable 'shop:users'
+
+drop 'shop:users'
+
+
+
+四、Java API 开发实战
+企业开发中，我们通常不会直接使用 Shell 操作数据，而是通过 Java 程序访问 HBase。
+
+例如：
+Java Web 项目
+      |
+      | HBase Java API
+      |
+      v
+   HBase
+      |
+      v
+    HDFS
+
+
+Java 程序可以完成：
+- 创建表。
+- 插入数据。
+- 查询数据。
+- 修改数据。
+- 删除数据。
+1. Maven 项目添加依赖
+这里以 HBase 2.x Java Client API 为例。
+
+注意：依赖版本必须与实际安装的 HBase 版本保持兼容，下面以 2.5.11 举例，不要在不知道服务器版本的情况下直接照搬版本号。
+<dependency>
+    <groupId>org.apache.hbase</groupId>
+    <artifactId>hbase-client</artifactId>
+    <version>2.5.11</version>
+</dependency>
+
+
+2. 创建 HBase 连接
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hbase.HBaseConfiguration;
+import org.apache.hadoop.hbase.client.Connection;
+import org.apache.hadoop.hbase.client.ConnectionFactory;
+
+public class HBaseDemo {
+
+    public static void main(String[] args) throws Exception {
+
+        Configuration config =
+            HBaseConfiguration.create();
+
+        config.set(
+            "hbase.zookeeper.quorum",
+            "master"
+        );
+
+        config.set(
+            "hbase.zookeeper.property.clientPort",
+            "2181"
+        );
+
+        Connection connection =
+            ConnectionFactory.createConnection(config);
+
+        System.out.println("HBase连接成功");
+
+        connection.close();
+    }
+}
+
+
+这里：
+配置	作用
+hbase.zookeeper.quorum	ZooKeeper 地址
+clientPort	ZooKeeper 客户端端口
+Connection	HBase 客户端连接
+
+注意：master 必须能被运行 Java 程序的机器解析，并且 ZooKeeper、HBase 所需的网络端口能够访问。
+3. Java 插入数据
+import org.apache.hadoop.hbase.TableName;
+import org.apache.hadoop.hbase.client.Table;
+import org.apache.hadoop.hbase.client.Put;
+import org.apache.hadoop.hbase.util.Bytes;
+
+Table table = connection.getTable(
+    TableName.valueOf("shop:users")
+);
+
+Put put = new Put(Bytes.toBytes("1001"));
+
+put.addColumn(
+    Bytes.toBytes("info"),
+    Bytes.toBytes("name"),
+    Bytes.toBytes("张三")
+);
+
+put.addColumn(
+    Bytes.toBytes("info"),
+    Bytes.toBytes("age"),
+    Bytes.toBytes("25")
+);
+
+table.put(put);
+
+table.close();
+
+
+这里需要理解几个类：
+Java 类	作用
+Table	操作 HBase 表
+Put	插入数据
+Get	查询单行
+Delete	删除数据
+Scan	扫描数据
+Result	接收查询结果
+Bytes	字符串与字节数组转换
+
+4. Java 查询数据
+Get get = new Get(
+    Bytes.toBytes("1001")
+);
+
+Result result = table.get(get);
+
+String name = Bytes.toString(
+    result.getValue(
+        Bytes.toBytes("info"),
+        Bytes.toBytes("name")
+    )
+);
+
+String age = Bytes.toString(
+    result.getValue(
+        Bytes.toBytes("info"),
+        Bytes.toBytes("age")
+    )
+);
+
+System.out.println("姓名：" + name);
+System.out.println("年龄：" + age);
+
+
+运行后：
+姓名：张三
+年龄：25
+
+
+5. Java 删除数据
+Delete delete = new Delete(
+    Bytes.toBytes("1001")
+);
+
+table.delete(delete);
+
+
+删除整行数据。
+
+如果只删除一个列：
+delete.addColumns(
+    Bytes.toBytes("info"),
+    Bytes.toBytes("age")
+);
+
+
+6. Java API 的完整操作流程
+Java 程序
+
+
+ConnectionFactory.createConnection()
+
+建立 HBase 连接
+
+
+TableName.valueOf()
+
+选择要操作的表
+
+
+Put
+
+
+Get
+
+
+Scan
+
+
+Delete
+
+
+
+
+HBase RegionServer
+
+
+生产代码中通常会复用 Connection，不应该每处理一条数据就重新创建连接。Table 使用完毕后需要关闭。
+
+五、Spark 与 HBase 集成
+这一部分很重要，因为我们前面已经学习了：
+- Hadoop：分布式存储 HDFS。
+- HBase：分布式 NoSQL 数据库。
+- Spark：分布式计算引擎。
+现在把它们组合起来。
+1. Spark 为什么要集成 HBase？
+假设电商平台有 1 亿条用户数据。
+
+HBase 中存储：
+用户ID    用户名    年龄    城市
+1001      张三      25      北京
+1002      李四      28      上海
+1003      王五      30      深圳
+...
+
+
+现在我们需要统计每个城市有多少用户。
+
+整体流程：
+HBase
+
+存储用户数据
+
+
+Spark
+
+读取数据、分布式计算、聚合统计
+
+
+统计结果
+城市	用户数量
+北京	10000
+上海	15000
+深圳	8000
+
+
+
+Spark 负责计算，HBase 负责存储和提供随机读写访问。
+2. Spark 如何连接 HBase？
+常见有两种方式：
+方式	说明
+HBase Java API	Spark 任务中调用 HBase 客户端
+HBase Connector	使用专门的 Spark-HBase 连接器
+
+本课程先学习第一种。
+
+原因是它比较直观，而且不依赖额外的第三方 Spark-HBase Connector。
+3. Spark 写入 HBase 实战
+假设我们准备一批用户数据：
+1001,张三,25,北京
+1002,李四,28,上海
+1003,王五,30,深圳
+1004,赵六,26,北京
+
+
+我们使用 Scala 编写 Spark 程序。
+import org.apache.spark.sql.SparkSession
+import org.apache.hadoop.hbase.HBaseConfiguration
+import org.apache.hadoop.hbase.TableName
+import org.apache.hadoop.hbase.client._
+import org.apache.hadoop.hbase.util.Bytes
+
+object SparkHBaseDemo {
+
+  def main(args: Array[String]): Unit = {
+
+    val spark = SparkSession.builder()
+      .appName("SparkHBaseDemo")
+      .master("local[*]")
+      .getOrCreate()
+
+    val data = Seq(
+      ("1001", "张三", 25, "北京"),
+      ("1002", "李四", 28, "上海"),
+      ("1003", "王五", 30, "深圳"),
+      ("1004", "赵六", 26, "北京")
+    )
+
+    val rdd = spark.sparkContext.parallelize(data)
+
+    rdd.foreachPartition { records =>
+
+      val config = HBaseConfiguration.create()
+
+      config.set(
+        "hbase.zookeeper.quorum",
+        "master"
+      )
+
+      val connection =
+        ConnectionFactory.createConnection(config)
+
+      val table = connection.getTable(
+        TableName.valueOf("shop:users")
+      )
+
+      try {
+        records.foreach { record =>
+
+          val put = new Put(
+            Bytes.toBytes(record._1)
+          )
+
+          put.addColumn(
+            Bytes.toBytes("info"),
+            Bytes.toBytes("name"),
+            Bytes.toBytes(record._2)
+          )
+
+          put.addColumn(
+            Bytes.toBytes("info"),
+            Bytes.toBytes("age"),
+            Bytes.toBytes(record._3.toString)
+          )
+
+          put.addColumn(
+            Bytes.toBytes("info"),
+            Bytes.toBytes("city"),
+            Bytes.toBytes(record._4)
+          )
+
+          table.put(put)
+        }
+
+      } finally {
+        table.close()
+        connection.close()
+      }
+    }
+
+    spark.stop()
+  }
+}
+
+
+这里最重要的是：
+rdd.foreachPartition
+
+
+为什么不用：
+rdd.foreach
+
+
+因为 foreach 是逐条处理，如果每条数据都创建一个 HBase 连接，会产生大量连接开销。
+
+而 foreachPartition 是每个 Spark 分区建立一个连接，然后处理该分区的所有数据。
+
+这是一种更合理的资源使用方式。
+
+注意：
+- Spark Executor 所在机器必须能够访问 HBase。
+- 所有执行节点需要有兼容的 HBase 客户端依赖。
+- HBase 的 hbase-site.xml 配置需要正确分发，或者像示例一样提供必要配置。
+- 实际生产中还应考虑批量写入、失败重试和幂等性。
+- 示例使用 local[*] 运行本地 Spark，不代表已经实现了分布式集群执行。
+4. Spark 读取 HBase 数据
+读取时，可以使用 HBase Java API 的 Scan。
+
+基本思路：
+val scan = new Scan()
+
+scan.addColumn(
+  Bytes.toBytes("info"),
+  Bytes.toBytes("city")
+)
+
+
+通过：
+val scanner = table.getScanner(scan)
+
+
+遍历结果：
+val iterator = scanner.iterator()
+
+while (iterator.hasNext) {
+
+  val result = iterator.next()
+
+  val city = Bytes.toString(
+    result.getValue(
+      Bytes.toBytes("info"),
+      Bytes.toBytes("city")
+    )
+  )
+
+  println(city)
+}
+
+
+这里展示的是 HBase 客户端扫描方式。
+
+在真正的大规模 Spark 分布式读取中，更推荐按照 Region 切分输入任务，让多个 Spark 分区并行读取，而不是让一个 Executor 扫描整张表。
+
+这部分后续可以进一步学习 TableInputFormat 和 Region 级并行读取。
+5. Spark 与 HBase 的企业应用场景
+应用场景	HBase 负责	Spark 负责
+用户画像	存储用户属性	计算用户标签
+电商订单	存储订单数据	统计销售额
+日志分析	存储用户行为	分析访问趋势
+推荐系统	存储用户特征	计算推荐结果
+实时分析	提供数据读写	配合流处理计算
+
+这里要记住：
+
+HBase 擅长随机读写，Spark 擅长批量计算。两者不是竞争关系，而是互补关系。
+
+六、HBase 底层数据到底存在哪里？
+结合上一课你提出的疑问：HBase 的数据是不是都存储在 HDFS？
+
+答案是：在使用 HDFS 作为 HBase 底层文件系统时，持久化数据主要存储在 HDFS。
+
+理解下面这个架构：
+
+
+
+
+
+
+
+
+xiaowantree.com
+
+
+HBase 的数据写入过程大致是：
+1. Java 程序提交 Put 请求。
+2. RegionServer 接收请求。
+3. 数据先写入 WAL（预写日志）。
+4. 数据写入 MemStore（内存缓冲区）。
+5. MemStore 达到刷写条件后生成 HFile。
+6. HFile 持久化到 HDFS。
+几个关键概念：
+组件	作用
+WAL	保证数据写入过程的可恢复性
+MemStore	内存中的数据缓冲区
+HFile	HBase 持久化数据文件
+HDFS	底层分布式文件存储
+
+因此：
+
+假设 HBase 的 RegionServer 出现故障，只要 HDFS 数据和 WAL 等恢复条件满足，通常可以通过恢复流程重新提供数据访问。
+
+但要注意：HDFS 中有 HBase 的数据文件，不代表你可以直接用普通文本编辑器打开它们。HFile 是 HBase 专用存储格式。
+
+另外，HBase 的单机部署并不等于高可用部署。单机服务故障、数据文件损坏或 HDFS 数据丢失，仍然可能造成业务不可用或数据损失。
+
+七、本课综合实战：搭建一个用户数据管理系统
+现在把前面学到的知识串联起来。
+
+我们模拟一个电商用户管理系统。
+1. 创建数据库和数据表
+进入 HBase Shell：
+hbase shell
+
+
+创建 Namespace：
+create_namespace 'shop'
+
+
+创建用户表：
+create 'shop:users', 'info', 'contact'
+
+
+2. 插入测试数据
+put 'shop:users', '1001', 'info:name', '张三'
+put 'shop:users', '1001', 'info:age', '25'
+put 'shop:users', '1001', 'info:city', '北京'
+put 'shop:users', '1001', 'contact:phone', '13800000001'
+
+put 'shop:users', '1002', 'info:name', '李四'
+put 'shop:users', '1002', 'info:age', '28'
+put 'shop:users', '1002', 'info:city', '上海'
+put 'shop:users', '1002', 'contact:phone', '13800000002'
+
+put 'shop:users', '1003', 'info:name', '王五'
+put 'shop:users', '1003', 'info:age', '30'
+put 'shop:users', '1003', 'info:city', '北京'
+
+
+3. 验证数据
+scan 'shop:users'
+
+
+查询用户：
+get 'shop:users', '1001'
+
+
+查询用户城市：
+get 'shop:users', '1001', 'info:city'
+
+
+统计数据：
+count 'shop:users'
+
+
+4. 查看 HBase 表的 Region 信息
+describe 'shop:users'
+
+
+如果使用的是 HBase 2.x，还可以尝试：
+list_regions 'shop:users'
+
+
+部分版本或部署方式可能没有这个 Shell 命令，可以通过 HBase Web UI 查看 Region 分配情况。
+5. 验证 HDFS 数据目录
+首先查看 HBase 配置：
+grep -E 'hbase.rootdir|hbase.cluster.distributed' \
+$HBASE_HOME/conf/hbase-site.xml
+
+
+如果配置的是 HDFS，例如：
+<property>
+    <name>hbase.rootdir</name>
+    <value>hdfs://master:9000/hbase</value>
+</property>
+
+
+就可以查看：
+hdfs dfs -ls -R /hbase
+
+
+如果配置的是：
+file:///...
+
+
+那么数据使用的是本地文件系统，并不是 HDFS。
+
+这一点需要特别注意：安装了 HBase，并不意味着它一定把数据存储在 HDFS。
+
+八、本课知识验收
+建议你完成下面的练习。
+实操任务清单
+0/12 已完成
+
+
+
+[ ] 创建 shop 命名空间
+[ ] 创建 shop:users 用户表，包含 info 和 contact 两个列族
+[ ] 使用 put 插入至少 3 条用户记录
+[ ] 使用 get 查询指定用户
+[ ] 使用 scan 查询整张表
+[ ] 修改一个用户的年龄
+[ ] 删除一个用户的指定列
+[ ] 使用 describe 查看表结构
+[ ] 理解 Region 和 RegionServer 的区别
+[ ] 理解 RowKey 为什么影响查询和写入性能
+[ ] 理解 Java API 中 Put、Get、Scan 的作用
+[ ] 理解 Spark 如何通过 foreachPartition 写入 HBase
+
+九、本课重点总结
+知识点	必须掌握的内容
+Namespace	命名空间
+Table	HBase 数据表
+Column Family	列族
+RowKey	唯一标识一行，决定排序和查询定位
+Region	表的数据分区
+RegionServer	管理 Region 的服务进程
+Cell	行、列、时间戳组成的数据单元
+WAL	写前日志
+MemStore	内存缓冲区
+HFile	持久化数据文件
+Java API	Java 程序操作 HBase
+Spark 集成	Spark 分布式计算与 HBase 数据读写
+
+本课最重要的三个知识点：
+1. HBase 使用 RowKey 定位数据，不是传统 MySQL 的任意字段查询模式。
+2. HBase 通过 Region 将表拆分，再由 RegionServer 管理这些分区。
+3. Spark 负责计算，HBase 负责数据存储与随机读写。
+
+十、第13课学习目标
+下一课
+第13课：HBase 高级特性与性能优化
+核心内容：
+- HBase 读写流程深入分析
+- WAL、MemStore、HFile 工作机制
+- Flush 与 Compaction
+- Bloom Filter 布隆过滤器
+- BlockCache 缓存机制
+- Region Split 与 Region 合并
+- RowKey 热点问题与预分区
+- HBase 常见故障排查
+
+
+
+
+
+
+
+
+cloud.tencent.com
+
+
+
+下一课我们重点研究 HBase 的底层运行机制，真正理解数据写入 HDFS 之前发生了什么，以及如何优化 HBase 的读写性能。
+
+课程进度：第12课完成，下一课进入 HBase 高级特性与性能优化

@@ -1,0 +1,792 @@
+第15课：Kafka 与大数据平台集成
+大数据平台进阶课程
+ 实战课程
+
+
+本节课我们学习 Kafka 如何与 Spark、Flink、HDFS、HBase 配合，构建一个真正的大数据实时处理平台。
+
+前面我们已经学习了：
+- 第13课：Kafka 消息队列集群部署
+- 第14课：Kafka 高可用与企业级运维
+现在 Kafka 集群已经有了，接下来就要解决一个实际问题：
+
+Kafka 接收到的数据，如何交给 Spark、Flink 处理？处理完成后，又如何保存到 HDFS、HBase？
+
+这就是本节课的核心。
+
+一、先理解整个大数据平台的数据流向
+我们先看一个企业中比较典型的架构。
+
+
+
+
+
+
+
+
+chromesoft.co.zw
+
+
+假设我们运营一个电商平台，每天产生大量业务数据：
+- 用户登录记录
+- 商品浏览记录
+- 订单创建记录
+- 支付记录
+- 商品库存变化记录
+这些数据需要实时进入大数据平台。
+
+典型的数据处理流程：
+数据来源
+
+Java 微服务 / Nginx / MySQL / 业务日志
+
+
+Kafka
+
+接收、缓冲、分区存储、消息传递
+
+
+Spark
+
+批处理 / 微批处理
+
+
+Flink
+
+实时流处理
+
+
+
+
+HDFS
+
+海量历史数据存储
+
+
+HBase
+
+海量数据快速查询
+
+
+
+
+这里有四个核心组件：
+组件	主要职责
+Kafka	消息接收和传输
+Spark	大规模数据计算
+Flink	实时流式计算
+HDFS	分布式文件存储
+HBase	分布式 NoSQL 数据库
+
+注意：Kafka 本身不负责复杂的数据分析，它更像整个大数据平台的消息中转站。
+
+二、Kafka 与 Spark 集成
+1. Spark 为什么要连接 Kafka？
+假设 Kafka 中不断产生订单数据：
+{"order_id":1001,"user_id":101,"amount":299}
+{"order_id":1002,"user_id":102,"amount":599}
+{"order_id":1003,"user_id":103,"amount":199}
+
+
+我们希望 Spark 能够：
+1. 从 Kafka 读取订单数据。
+2. 解析 JSON。
+3. 计算订单金额。
+4. 按照业务需求进行统计。
+5. 将结果写入 HDFS 或 HBase。
+这就是 Spark 与 Kafka 集成的用途。
+2. Spark 读取 Kafka 的两种方式
+方式	用途
+Spark Structured Streaming	持续读取 Kafka，进行流式处理
+Spark Batch	按照指定的 Kafka offset 范围读取历史消息
+
+企业中经常使用 Structured Streaming。
+3. Spark 读取 Kafka 示例
+这里使用 PySpark 演示。
+
+首先创建 Kafka Topic：
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --create \
+  --topic orders \
+  --partitions 3 \
+  --replication-factor 3
+
+
+如果你当前 Kafka 集群是三个 Broker，这里设置三个副本。
+
+然后编写 Spark 程序：
+from pyspark.sql import SparkSessionfrom pyspark.sql.functions import col, from_jsonfrom pyspark.sql.types import *spark = SparkSession.builder \    .appName("KafkaSparkDemo") \    .getOrCreate()# 定义订单 JSON 格式schema = StructType([    StructField("order_id", LongType()),    StructField("user_id", LongType()),    StructField("amount", DoubleType())])# 从 Kafka 读取数据df = spark.readStream \    .format("kafka") \    .option("kafka.bootstrap.servers", "master:9092") \    .option("subscribe", "orders") \    .option("startingOffsets", "latest") \    .load()# 解析 Kafka 消息orders = df.select(    from_json(        col("value").cast("string"),        schema    ).alias("data")).select("data.*")# 计算订单总金额result = orders.groupBy().sum("amount")# 输出到控制台query = result.writeStream \    .outputMode("complete") \    .format("console") \    .start()query.awaitTermination()
+
+
+
+这里有几个关键点：
+- format("kafka")：告诉 Spark 使用 Kafka 数据源。
+- subscribe：订阅 Kafka Topic。
+- startingOffsets：指定初始消费位置。
+- from_json：将 JSON 字符串转换为结构化数据。
+- writeStream：启动流式处理。
+注意：这里的 complete 输出模式适用于支持完整结果输出的聚合操作，生产环境还需要考虑状态存储、检查点和状态清理。
+4. Spark 如何提交这个任务？
+例如：
+spark-submit \
+  --master spark://master:7077 \
+  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.5 \
+  kafka_spark.py
+
+
+这里的依赖版本必须和实际 Spark、Scala 版本匹配。示例使用 Spark 3.5.5 和 Scala 2.12。
+
+
+三、Kafka 与 Flink 集成
+这一部分非常重要。
+
+前面 Spark 的 Structured Streaming 也能处理实时数据，那么为什么还需要 Flink？
+1. Spark 和 Flink 有什么区别？
+它们都可以从 Kafka 读取数据，也都可以进行实时计算，但处理模型有所不同。
+对比	Spark Structured Streaming	Flink
+处理模型	微批处理为主	原生流处理
+延迟	通常较低	通常更低
+状态管理	支持	强大的状态管理
+事件时间	支持	支持
+窗口计算	支持	非常成熟
+典型用途	批流一体分析	实时风控、实时统计
+
+举个例子：
+
+电商平台有一个需求：
+
+统计最近5分钟内的订单金额，每隔1分钟更新一次。
+
+Kafka 不负责计算，它只负责接收订单。
+
+Spark 和 Flink 才负责计算。
+2. Flink 从 Kafka 读取数据
+Flink 通常通过 Kafka Connector 连接 Kafka。
+
+下面是 Java 示例，使用 Flink DataStream API。
+StreamExecutionEnvironment env =
+    StreamExecutionEnvironment.getExecutionEnvironment();
+
+// 开启 Checkpoint
+env.enableCheckpointing(10000);
+
+// Kafka 配置
+Properties properties = new Properties();
+
+properties.setProperty(
+    "bootstrap.servers",
+    "master:9092"
+);
+
+properties.setProperty(
+    "group.id",
+    "flink-orders-group"
+);
+
+// 创建 Kafka Source
+KafkaSource<String> source =
+    KafkaSource.<String>builder()
+        .setBootstrapServers("master:9092")
+        .setTopics("orders")
+        .setGroupId("flink-orders-group")
+        .setStartingOffsets(
+            OffsetsInitializer.latest()
+        )
+        .setValueOnlyDeserializer(
+            new SimpleStringSchema()
+        )
+        .build();
+
+// 读取 Kafka 数据
+DataStream<String> stream =
+    env.fromSource(
+        source,
+        WatermarkStrategy.noWatermarks(),
+        "Kafka Source"
+    );
+
+// 输出数据
+stream.print();
+
+env.execute("Kafka Flink Demo");
+
+
+这个程序完成了什么？
+Kafka Topic: orders
+       |
+       v
+Flink Kafka Source
+       |
+       v
+Flink DataStream
+       |
+       v
+print()
+
+
+它会持续消费 Kafka 中的订单消息。
+
+这里有几个重要概念：
+- KafkaSource：Flink 的 Kafka 数据源。
+- Checkpoint：定期保存 Flink 作业状态。
+- Consumer Group：消费者组。
+- Offset：Kafka 消息消费位置。
+- Watermark：事件时间处理的重要机制。
+3. Flink 实时窗口计算
+假设我们想统计每分钟的订单金额。
+
+核心代码：
+DataStream<Order> orders = ...;
+
+DataStream<Tuple2<String, Double>> result =
+    orders
+        .keyBy(order -> order.getUserId())
+        .window(
+            TumblingProcessingTimeWindows.of(
+                Time.minutes(1)
+            )
+        )
+        .aggregate(new OrderAggregate());
+
+result.print();
+
+
+这里使用的是处理时间窗口。
+
+如果使用事件时间窗口，则需要设置时间戳和 Watermark。
+
+例如：
+Kafka 消息
+    |
+    v
+Flink
+    |
+    v
+按照 user_id 分组
+    |
+    v
+每分钟计算订单金额
+    |
+    v
+输出统计结果
+
+
+企业常见的 Flink 应用：
+- 实时订单统计
+- 实时交易金额统计
+- 实时用户行为分析
+- 实时异常交易监控
+- 实时库存预警
+
+四、Kafka 与 HDFS 集成
+1. 为什么要把 Kafka 数据写入 HDFS？
+Kafka 和 HDFS 都能保存数据，但它们的设计目的不同。
+对比	Kafka	HDFS
+定位	消息系统	分布式文件系统
+数据组织	Topic、Partition	文件、目录、Block
+数据读取	消费者订阅	文件读取
+擅长场景	实时消息传输	海量历史数据存储
+访问方式	消息流	文件
+
+例如：
+
+Kafka 保存最近一段时间的订单消息。
+
+HDFS 保存过去几年产生的订单历史数据。
+
+我们可以建立这样的数据链路：
+Kafka：orders Topic
+
+持续产生订单消息
+
+
+Flink / Spark / Kafka Connect
+
+消费、处理、转换、落盘
+
+
+HDFS
+
+按日期分区保存 Parquet / JSON / CSV 文件
+
+
+2. 实际保存到 HDFS 的数据结构
+例如每天产生的订单数据保存到：
+/data/orders/
+    |
+    +── dt=2026-11-12/
+    |      |
+    |      +── part-00000.parquet
+    |      +── part-00001.parquet
+    |
+    +── dt=2026-11-13/
+           |
+           +── part-00000.parquet
+
+
+为什么要按日期分区？
+
+因为以后查询某一天的订单时，可以只读取对应日期的数据，而不需要扫描全部历史数据。
+3. 使用 Spark 将数据写入 HDFS
+在前面的 Spark 程序基础上，可以把数据写入 Parquet：
+query = orders.writeStream \    .format("parquet") \    .option(        "path",        "hdfs://master:9000/data/orders"    ) \    .option(        "checkpointLocation",        "hdfs://master:9000/checkpoints/orders"    ) \    .outputMode("append") \    .start()query.awaitTermination()
+
+
+
+这里：
+- path：HDFS 数据存储位置。
+- checkpointLocation：Spark 保存消费进度和恢复状态的位置。
+- parquet：列式存储格式。
+- append：追加新产生的结果。
+注意：实际生产环境应根据时间字段进行日期分区，并处理小文件问题。HDFS NameNode 地址和端口也要与你实际 Hadoop 配置一致。
+4. 另一种方式：Kafka Connect
+Kafka 生态还有一个非常重要的组件：
+
+Kafka Connect。
+
+
+
+
+
+
+
+
+redpanda.com
+
+
+它主要解决数据源和数据目的地之间的数据搬运问题。
+
+例如：
+MySQL
+  |
+  v
+Kafka Connect
+  |
+  v
+Kafka
+  |
+  v
+HDFS Sink Connector
+  |
+  v
+HDFS
+
+
+Kafka Connect 可以通过 Source Connector 采集数据，也可以通过 Sink Connector 将数据输出到其他系统。
+
+它和 Spark、Flink 的区别：
+- Kafka Connect：主要负责数据搬运。
+- Spark：主要负责数据计算。
+- Flink：主要负责实时流式计算。
+如果只是把 Kafka 消息原样写入 HDFS，没有必要专门启动 Spark 或 Flink。
+
+五、Kafka 与 HBase 集成
+这部分和我们之前学的 HBase 联系非常紧密。
+
+还记得第11、12课的内容吗？
+
+HBase 底层数据存储在 HDFS 上面。
+
+HBase 适合海量数据的随机读写，而 HDFS 更适合大文件的批量读写。
+1. 为什么需要 Kafka + HBase？
+假设电商平台产生以下用户行为数据：
+{"user_id":"1001","action":"login","time":"2026-11-12 10:00:00"}
+{"user_id":"1001","action":"view","time":"2026-11-12 10:01:00"}
+{"user_id":"1002","action":"login","time":"2026-11-12 10:02:00"}
+
+
+我们希望：
+1. Kafka 接收用户行为消息。
+2. Flink 实时消费。
+3. Flink 处理数据。
+4. 将数据写入 HBase。
+5. 业务系统可以快速查询用户行为。
+整体架构：
+Kafka
+
+user-actions Topic
+
+
+Flink
+
+消费消息、数据清洗、业务计算
+
+
+HBase
+
+保存用户行为数据
+
+
+Java 业务系统
+
+根据 RowKey 查询用户数据
+
+
+2. HBase 表设计
+我们创建一个用户行为表：
+create_namespace 'shop'
+
+create 'shop:user_actions',
+  {NAME => 'info', VERSIONS => 1}
+
+
+表结构：
+RowKey	Column Family	Column	Value
+1001_001	info	action	login
+1001_002	info	action	view
+1002_001	info	action	login
+
+RowKey 可以设计为：
+user_id + "_" + timestamp
+
+
+实际生产环境要考虑 RowKey 的分布，避免热点 Region。时间戳可以采用反转时间戳等设计，具体取决于查询方向。
+3. Flink 将数据写入 HBase
+Flink 可以使用 HBase Connector，也可以通过 HBase Java API 实现自定义 Sink。
+
+这里先看核心 Java API 写入逻辑：
+Configuration config =
+    HBaseConfiguration.create();
+
+config.set(
+    "hbase.zookeeper.quorum",
+    "master,worker1,worker2"
+);
+
+Connection connection =
+    ConnectionFactory.createConnection(config);
+
+Table table = connection.getTable(
+    TableName.valueOf("shop:user_actions")
+);
+
+Put put = new Put(
+    Bytes.toBytes("1001_001")
+);
+
+put.addColumn(
+    Bytes.toBytes("info"),
+    Bytes.toBytes("action"),
+    Bytes.toBytes("login")
+);
+
+table.put(put);
+
+table.close();
+connection.close();
+
+
+这段代码完成了什么？
+- 连接 HBase。
+- 打开 shop:user_actions 表。
+- 创建一条 Put 记录。
+- 指定 RowKey。
+- 写入 Column Family 和 Column。
+- 保存数据。
+真正集成 Flink 时，需要把这段逻辑封装成批量 Sink，而不是每条消息都重新创建 Connection。
+
+还要注意：Kafka、Flink、HBase 组合不代表自动实现端到端 Exactly Once。生产环境需要通过 checkpoint、事务或幂等写入等机制设计数据一致性。
+
+六、四种组件如何配合？这是本节最重要的知识
+现在把整个大数据平台串起来。
+
+
+
+
+
+
+
+
+blog.csdn.net
+
+
+组件	在平台中的角色	举例
+Kafka	数据入口、消息缓冲	接收订单消息
+Spark	数据计算	统计每天销售额
+Flink	实时计算	实时统计订单金额
+HDFS	历史数据存储	保存多年订单明细
+HBase	实时查询存储	查询某个用户的行为
+
+再举一个完整的电商案例。
+
+假设每秒产生10000条订单相关消息：
+                电商微服务
+                    |
+                    v
+             Kafka orders
+                    |
+          +---------+---------+
+          |                   |
+          v                   v
+        Flink               Spark
+          |                   |
+          v                   v
+        HBase                HDFS
+          |                   |
+          v                   v
+      实时查询             离线分析
+          |                   |
+          +---------+---------+
+                    |
+                    v
+                 BI 报表
+
+
+这里要特别注意：
+
+Spark 和 Flink 可以同时消费同一个 Kafka Topic，因为它们使用不同的 Consumer Group。
+
+例如：
+Topic: orders
+
+Partition 0
+Partition 1
+Partition 2
+     |
+     +-------------------------+
+     |                         |
+     v                         v
+Consumer Group:            Consumer Group:
+flink-orders               spark-orders
+     |                         |
+     v                         v
+实时计算                    流式/微批计算
+
+
+两个消费组各自维护自己的 Offset，互不影响。
+
+这也是 Kafka 非常重要的设计思想：
+
+一份消息可以被多个不同的业务系统独立消费。
+
+七、本节课动手实战：构建 Kafka → Flink → HBase 数据链路
+这次我们不需要把所有组件重新安装一遍，重点是理解组件之间如何通信。
+1. 实验环境
+继续使用你规划的三台 Linux 主机：
+主机名	IP
+master	192.168.79.10
+worker1	192.168.79.11
+worker2	192.168.79.12
+
+假设已经完成 Hadoop、Spark、HBase、Kafka 的安装部署。
+2. 创建 Kafka Topic
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --create \
+  --topic user-actions \
+  --partitions 3 \
+  --replication-factor 3
+
+
+查看 Topic：
+kafka-topics.sh \
+  --bootstrap-server master:9092 \
+  --describe \
+  --topic user-actions
+
+
+3. 启动生产者
+kafka-console-producer.sh \
+  --bootstrap-server master:9092 \
+  --topic user-actions
+
+
+输入：
+{"user_id":"1001","action":"login"}
+{"user_id":"1001","action":"view"}
+{"user_id":"1002","action":"login"}
+
+
+4. 先用消费者验证消息
+另开一个终端：
+kafka-console-consumer.sh \
+  --bootstrap-server master:9092 \
+  --topic user-actions \
+  --from-beginning
+
+
+如果能看到刚才的 JSON 消息，说明 Kafka 数据链路正常。
+5. 启动 Flink 消费程序
+将前面的 Flink Kafka Source 示例改为订阅 user-actions，先用 print() 验证消费。
+
+成功后，再增加 HBase Sink。
+6. 验证 HBase 数据
+进入 HBase Shell：
+hbase shell
+
+
+查询：
+scan 'shop:user_actions'
+
+
+如果看到 Flink 写入的用户行为记录，整个数据链路就打通了。
+实战验收目标
+Kafka Producer
+      |
+      v
+Kafka Topic
+      |
+      v
+Flink Consumer
+      |
+      v
+数据解析与转换
+      |
+      v
+HBase Sink
+      |
+      v
+HBase Shell 查询成功
+
+
+
+八、企业生产环境需要注意的几个问题
+学习完基本数据链路，还需要了解一些生产环境问题。
+问题	解决思路
+Kafka 消息重复消费	幂等写入、事务机制
+Flink 程序意外退出	Checkpoint、故障恢复
+HBase 写入速度慢	批量写入、异步 Sink
+HDFS 小文件过多	文件合并、合理设置写入批次
+Spark 消费积压	增加并行度、调整分区和资源
+消费速度跟不上生产速度	扩容消费者、优化计算逻辑
+
+另外要记住三个概念：
+1. At-least-once：至少消费一次，可能重复。
+2. At-most-once：最多消费一次，可能丢失。
+3. Exactly-once：在满足相应事务和恢复条件时，实现处理结果恰好一次。
+不要认为只开启 Kafka 的消息确认机制，就能保证 Kafka → Flink → HBase 整条链路 Exactly-once。
+
+九、本节课程知识总结
+今天我们学习了整个大数据平台的数据传输架构。
+本节课知识地图
+1. Kafka + Spark
+   
+   Spark 从 Kafka 读取消息，进行批处理或流式计算。
+2. Kafka + Flink
+   
+   Flink 从 Kafka 实时消费数据，进行窗口计算和业务处理。
+3. Kafka + HDFS
+   
+   将消息数据持久化到 HDFS，构建历史数据仓库。
+4. Kafka + HBase
+   
+   将实时处理结果写入 HBase，支持业务快速查询。
+5. Kafka Connect
+   
+   使用 Source Connector 和 Sink Connector 实现数据接入与输出。
+
+本节课自测题
+课程知识检测
+5/5 已完成
+
+1. Kafka 在大数据平台中主要负责什么？
+
+复杂数据计算
+
+消息接收、缓冲和传输
+
+分布式文件存储
+
+回答正确
+
+Kafka 是消息系统，负责数据接入、缓冲和传递。
+
+
+
+2. Spark 和 Flink 可以同时消费同一个 Kafka Topic 吗？
+
+不可以
+
+可以，但必须使用同一个 Consumer Group
+
+可以，使用不同 Consumer Group
+
+回答正确
+
+不同 Consumer Group 独立维护 Offset，可以分别消费同一份消息。
+
+
+
+3. 如果只是将 Kafka 消息搬运到 HDFS，不需要复杂计算，优先考虑什么？
+
+Kafka Connect
+
+重新部署 HBase
+
+使用 Spark 做复杂计算
+
+回答正确
+
+Kafka Connect 的 Source/Sink Connector 专门适合数据接入与搬运。
+
+
+
+4. HBase 底层主要依赖什么存储系统？
+
+Kafka
+
+HDFS
+
+Spark
+
+回答正确
+
+HBase 的数据文件最终存储在 HDFS 上。
+
+
+
+5. Flink 发生故障后，Checkpoint 主要有什么作用？
+
+保存恢复所需的状态和进度
+
+增加 Kafka 分区
+
+替代 HDFS
+
+回答正确
+
+Checkpoint 用于保存作业状态，支持故障恢复。
+
+
+5 / 5 分
+重新答题
+
+十、第16课学习目标
+下一课
+第16课：Spark Structured Streaming 实时流处理
+
+这一课我们将正式进入 Spark 实时数据处理开发。
+
+主要内容：
+1. Structured Streaming 工作原理。
+2. Kafka 数据源接入。
+3. 流式 DataFrame 操作。
+4. 实时数据过滤与转换。
+5. 实时分组聚合。
+6. 实时订单金额统计。
+7. 将计算结果输出到控制台和文件系统。
+下一课我们会实际编写 PySpark 程序：
+Kafka
+  |
+  v
+Spark Structured Streaming
+  |
+  v
+JSON 数据解析
+  |
+  v
+实时订单过滤
+  |
+  v
+实时金额聚合
+  |
+  v
+HDFS / Console
+
+
+最终目标：自己编写一个能够持续消费 Kafka 订单消息，并实时统计订单金额的 Spark 程序。
+
+这也是从大数据平台部署学习，正式转向大数据开发的重要一步。
+
+要不要我明天给你安排一组 Kafka、Spark、Flink、HBase 综合实战练习？

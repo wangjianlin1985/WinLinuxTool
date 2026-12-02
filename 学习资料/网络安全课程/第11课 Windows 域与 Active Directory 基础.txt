@@ -1,0 +1,828 @@
+第11课：Windows 域与 Active Directory 基础
+网络安全与白帽黑客实战课程
+ Windows 企业网络安全
+ 第11课
+
+
+本节课主要学习 Windows 企业网络环境中的身份认证与集中管理机制。
+
+核心知识点：
+- Windows 域（Domain）
+- Active Directory（活动目录）
+- 域控制器（Domain Controller，DC）
+- 域用户与域组
+- 组策略（Group Policy，GPO）
+- Kerberos 身份认证
+- 域环境中的常见安全风险
+学完本节课，你应该能够理解企业 Windows 内网是如何管理成百上千台计算机和用户的，以及黑客为什么经常把 Active Directory（AD）作为内网渗透的重要目标。
+
+一、什么是 Windows 域？
+1.1 工作组与域的区别
+Windows 计算机通常有两种管理模式：
+
+第一种：工作组（Workgroup）
+
+例如，公司有三台 Windows 计算机：
+工作组模式
+PC-01
+
+本地用户
+
+
+PC-02
+
+本地用户
+
+
+PC-03
+
+本地用户
+
+
+
+每台计算机独立管理自己的用户和密码
+
+例如：
+- PC-01 有自己的 Administrator 用户。
+- PC-02 有自己的 Administrator 用户。
+- PC-03 有自己的 Administrator 用户。
+即使三个用户名称相同，它们也不是同一个账户。
+
+缺点：
+- 用户需要分别管理。
+- 密码修改需要逐台处理。
+- 无法方便地统一管理权限。
+- 安全策略需要逐台配置。
+第二种：域模式（Domain）
+
+企业可以部署一台或多台域控制器，统一管理整个 Windows 网络。
+Windows 域模式
+域控制器 DC
+
+Active Directory
+
+用户、组、计算机、身份认证
+
+统一身份认证与策略管理
+
+PC-01
+
+域成员
+
+
+PC-02
+
+域成员
+
+
+PC-03
+
+域成员
+
+
+
+
+例如：
+
+公司建立一个域：
+corp.local
+
+
+员工可以使用统一的域账户登录：
+corp\zhangsan
+corp\lisi
+corp\wangwu
+
+
+域控制器负责验证用户身份。
+
+这样管理员就可以集中管理所有域用户和计算机。
+1.2 域有什么作用？
+主要有四个作用：
+1. 统一身份认证。
+2. 集中管理用户和计算机。
+3. 统一分配访问权限。
+4. 统一下发安全策略。
+例如，公司规定：
+- 普通员工不能安装软件。
+- 密码至少12位。
+- 登录失败5次锁定账户。
+- 所有员工计算机自动启用 Windows 防火墙。
+管理员可以通过域策略统一实施，而不需要逐台配置。
+
+二、什么是 Active Directory？
+2.1 Active Directory 简介
+AD = Active Directory = 活动目录
+
+Active Directory 是微软提供的目录服务，用于集中存储和管理 Windows 域中的对象。
+
+这些对象包括：
+对象	作用
+User	用户账户
+Computer	计算机账户
+Group	用户组
+OU	组织单位
+Printer	打印机等资源
+
+例如：
+
+一个公司有三个部门：
+corp.local
+    |
+    +-- IT部门
+    |     +-- 张三
+    |     +-- 李四
+    |
+    +-- 财务部
+    |     +-- 王五
+    |     +-- 赵六
+    |
+    +-- 人事部
+          +-- 孙七
+          +-- 周八
+
+
+管理员可以按照组织结构建立对应的 OU。
+2.2 什么是 OU？
+OU 全称：
+Organizational Unit
+
+
+中文叫组织单位。
+
+它主要用于对域对象进行分类管理，并应用组策略、委派管理权限。
+
+例如：
+corp.local
+    |
+    +-- OU=IT
+    |     +-- User=zhangsan
+    |     +-- User=lisi
+    |
+    +-- OU=Finance
+          +-- User=wangwu
+
+
+管理员可以针对 IT 部门设置一套策略，针对财务部门设置另一套策略。
+
+注意：
+
+OU 和 Group 不一样：
+- OU：主要用于组织对象、应用策略和委派管理。
+- Group：主要用于集中分配访问权限。
+
+三、什么是域控制器（Domain Controller）？
+域控制器简称 DC。
+
+它是 Windows 域环境中最重要的服务器之一。
+
+主要负责：
+1. 保存 Active Directory 数据库。
+2. 验证域用户身份。
+3. 管理域用户和计算机。
+4. 处理 Kerberos 身份认证。
+5. 提供组策略相关服务。
+Windows Server 安装 AD DS（Active Directory Domain Services）角色并提升为域控制器后，就可以承担这些工作。
+3.1 域控制器的工作原理
+假设：
+
+公司域名：
+corp.local
+
+
+域控制器：
+DC01
+192.168.79.10
+
+
+员工电脑：
+PC01
+192.168.79.20
+
+
+用户：
+corp\zhangsan
+
+
+用户登录过程：
+域用户登录流程
+1. 用户输入域账户和密码
+   
+   corp\zhangsan
+2. PC01 联系域控制器
+   
+   找到 DC01，发起身份认证。
+3. DC01 验证用户身份
+   
+   检查账户、密码及账户状态。
+4. 认证成功
+   
+   用户获得相应的登录凭据。
+5. 应用组策略
+   
+   计算机和用户接收适用的域策略。
+6. 进入 Windows 桌面
+   
+   用户以域账户身份登录。
+
+实际域登录通常使用 Kerberos，也可能在特定情况下使用 NTLM。
+3.2 域控制器常见端口
+这些端口在网络扫描和内网安全测试中非常重要。
+端口	协议	作用
+53	TCP/UDP	DNS
+88	TCP/UDP	Kerberos
+135	TCP	RPC
+389	TCP/UDP	LDAP
+445	TCP	SMB
+464	TCP/UDP	Kerberos 密码修改
+636	TCP	LDAPS
+3268	TCP	全局编录 GC
+3269	TCP	全局编录 SSL
+9389	TCP	AD Web Services
+
+特别注意：
+- 88：Kerberos 身份认证。
+- 389：LDAP 目录查询。
+- 445：SMB 文件共享。
+- 53：DNS 域名解析。
+渗透测试时，如果扫描发现一台机器开放了 88、389、445 等端口，就值得进一步判断它是否为域控制器。
+
+但这些端口本身不能单独证明它一定是 DC。
+
+四、域用户与域组
+4.1 域用户
+域用户由 Active Directory 统一管理。
+
+例如：
+corp\zhangsan
+corp\lisi
+corp\admin
+
+
+其中：
+corp\zhangsan
+
+
+表示：
+- corp：域名称。
+- zhangsan：用户名。
+还可以使用 UPN 格式：
+zhangsan@corp.local
+
+
+两种形式都可以用于域身份登录。
+4.2 域组
+域组用于批量管理权限。
+
+例如：
+IT_Group
+Finance_Group
+HR_Group
+
+
+可以将用户添加到相应的组中。
+
+例如：
+IT_Group
+    |
+    +-- zhangsan
+    +-- lisi
+    +-- wangwu
+
+
+给 IT_Group 分配服务器访问权限后，组内用户就可以获得对应权限。
+
+Windows 域环境中常见的组：
+组名称	权限
+Domain Users	普通域用户
+Domain Admins	域管理员
+Enterprise Admins	企业管理员
+Administrators	本地或域管理相关权限，取决于所在位置
+Domain Computers	域计算机账户
+
+重点
+ Domain Admins 是域环境中非常重要的高权限组。
+
+如果攻击者控制了 Domain Admins 中的账户，通常就可能控制整个域环境。
+
+五、组策略（Group Policy）
+5.1 什么是组策略？
+组策略简称 GPO（Group Policy Object）。
+
+它可以让管理员统一配置域用户和计算机的安全策略。
+
+例如：
+- 禁止普通用户使用注册表编辑器。
+- 禁止使用 USB 存储设备。
+- 设置密码复杂度。
+- 配置 Windows 防火墙。
+- 设置账户锁定策略。
+- 配置登录脚本。
+5.2 组策略的应用范围
+组策略可以链接到：
+域（Domain）
+  |
+  +-- OU（组织单位）
+        |
+        +-- 用户
+        +-- 计算机
+
+
+例如：
+corp.local
+    |
+    +-- OU=IT
+    |     +-- 禁止USB策略
+    |
+    +-- OU=Finance
+          +-- 禁止USB策略
+          +-- 屏幕锁定策略
+
+
+这样不同部门可以有不同的安全配置。
+5.3 组策略刷新命令
+在 Windows 客户端执行：
+gpupdate /force
+
+
+强制刷新组策略。
+
+查看当前计算机应用的组策略：
+gpresult /r
+
+
+生成详细报告：
+gpresult /h C:\gp-report.html
+
+
+查看报告：
+start C:\gp-report.html
+
+
+这些命令在企业 Windows 安全排查中非常实用。
+
+六、Kerberos 身份认证机制
+本节重点
+Kerberos 是 Windows 域环境中非常重要的身份认证协议。
+
+默认使用：
+TCP/UDP 88
+
+
+它解决的问题是：
+
+用户如何在不反复输入密码的情况下，安全地访问域内各种服务？
+
+例如：
+
+用户登录 Windows 域后，还需要访问：
+\\fileserver\share
+
+
+正常情况下，用户不需要再次输入密码。
+
+这就是 Kerberos 票据认证机制发挥作用的地方。
+6.1 Kerberos 中的三个核心角色
+名称	作用
+Client	客户端，即域用户电脑
+KDC	密钥分发中心
+Server	用户想要访问的服务服务器
+
+KDC（Key Distribution Center）通常运行在域控制器上。
+
+KDC 又包含两个核心部分：
+- AS：Authentication Service，认证服务。
+- TGS：Ticket Granting Service，票据授予服务。
+6.2 Kerberos 认证流程
+先理解三个重要概念：
+- TGT：Ticket Granting Ticket，票据授予票据。
+- TGS：Ticket Granting Service，票据授予服务。
+- Service Ticket：服务票据。
+认证流程如下：
+Kerberos 认证过程
+Client
+
+用户电脑
+
+
+KDC
+
+域控制器
+
+
+Server
+
+文件服务器
+
+
+
+
+1. AS-REQ
+   
+   Client 向 KDC 的 AS 请求身份认证。
+2. AS-REP
+   
+   验证成功后，KDC 返回 TGT。
+3. TGS-REQ
+   
+   Client 使用 TGT 向 TGS 请求访问文件服务器的票据。
+4. TGS-REP
+   
+   KDC 返回对应文件服务器的 Service Ticket。
+5. AP-REQ
+   
+   Client 将 Service Ticket 发送给文件服务器。
+6. AP-REP（可选）
+   
+   服务端可以进行双向认证，之后根据授权结果提供服务。
+
+记住这个过程：
+用户登录
+   |
+   v
+AS-REQ
+   |
+   v
+AS-REP
+   |
+   v
+获取 TGT
+   |
+   v
+TGS-REQ
+   |
+   v
+TGS-REP
+   |
+   v
+获取 Service Ticket
+   |
+   v
+AP-REQ
+   |
+   v
+访问目标服务
+
+
+6.3 为什么 Kerberos 比传统密码认证更适合域环境？
+传统方式可能需要反复向服务端提交用户凭据。
+
+Kerberos 使用票据机制：
+1. 用户先获得 TGT。
+2. 使用 TGT 申请服务票据。
+3. 使用服务票据访问对应服务。
+4. 不需要每次访问服务都重新输入密码。
+另外，Kerberos 支持双向认证，客户端可以验证服务端身份，降低冒充服务端的风险。
+6.4 什么是黄金票据（Golden Ticket）？
+这是后续域渗透课程需要重点学习的概念。
+
+在 Active Directory 中，Kerberos 使用特殊账户：
+krbtgt
+
+
+它与域 Kerberos 票据的签发密钥有关。
+
+如果攻击者获取了域的 krbtgt 密钥材料，就可能伪造 TGT，也就是所谓的：
+Golden Ticket
+
+
+这可能使攻击者在域环境中伪造高权限身份，造成严重安全风险。
+
+防御重点：
+- 保护域控制器。
+- 严格限制域管理员权限。
+- 保护 krbtgt 账户相关密钥。
+- 监控异常 Kerberos 认证。
+- 发生密钥泄露后按微软建议执行恢复和密钥轮换流程。
+
+七、Windows 域环境常见攻击技术
+这一部分先建立概念，后续课程再搭建实验环境深入研究。
+攻击技术	基本原理
+Kerberoasting	请求服务票据并尝试离线破解服务账户密码
+AS-REP Roasting	利用未要求 Kerberos 预身份验证的账户
+Pass-the-Hash	利用获取的 NTLM 哈希进行身份验证
+Pass-the-Ticket	重用窃取的 Kerberos 票据
+Golden Ticket	利用 krbtgt 密钥伪造 TGT
+Silver Ticket	利用服务账户密钥伪造特定服务票据
+DCSync	滥用目录复制权限获取域账户凭据材料
+
+这些技术有一个共同特点：
+
+攻击者不一定需要直接破解用户的明文密码，也可能通过凭据、票据或目录复制权限实现身份冒用。
+
+对于防御人员来说，需要重点关注：
+- 异常登录行为。
+- 异常 Kerberos 请求。
+- 服务账户权限是否过高。
+- 是否存在弱密码服务账户。
+- 域复制权限是否被错误授予。
+- 域管理员账户是否被普通计算机使用。
+
+八、实战实验：搭建 Windows 域环境
+建议后续使用 VMware 搭建一个独立的 Windows 域实验环境。
+Windows 域实验拓扑
+Windows Server 2022
+
+DC01 / 域控制器
+
+192.168.79.30
+corp.local
+
+VMware VMnet8 虚拟网络
+
+Windows 10/11
+
+域客户端 PC01
+
+192.168.79.31
+
+
+Windows 10/11
+
+域客户端 PC02
+
+192.168.79.32
+
+
+
+建议使用独立的实验网络，避免将有意设置的弱密码或攻击实验暴露到真实网络。
+实验步骤：
+
+第一步：安装 Windows Server
+
+安装 Windows Server 2022，设置计算机名：
+DC01
+
+
+设置静态 IP：
+192.168.79.30
+
+
+DNS 指向自身：
+192.168.79.30
+
+
+第二步：安装 AD DS 角色
+
+在服务器管理器中：
+管理
+  |
+  v
+添加角色和功能
+  |
+  v
+Active Directory 域服务
+  |
+  v
+安装
+
+
+第三步：提升为域控制器
+
+选择：
+将此服务器提升为域控制器
+
+
+选择：
+添加新林
+
+
+根域名：
+corp.local
+
+
+完成配置并重启服务器。
+
+第四步：创建域用户
+
+打开：
+服务器管理器
+  |
+  v
+工具
+  |
+  v
+Active Directory 用户和计算机
+
+
+创建：
+zhangsan
+lisi
+wangwu
+
+
+第五步：客户端加入域
+
+Windows 客户端设置：
+系统
+  |
+  v
+系统信息
+  |
+  v
+域或工作组
+  |
+  v
+加入域
+
+
+输入：
+corp.local
+
+
+使用有权限的域账户完成加入。
+
+注意：Windows 10/11 家庭版不支持加入传统 Active Directory 域，需要专业版、企业版或教育版。
+
+第六步：测试域登录
+
+客户端注销后，使用：
+corp\zhangsan
+
+
+登录。
+
+第七步：测试组策略
+
+在域控制器中创建 GPO，配置一条简单策略，然后客户端执行：
+gpupdate /force
+
+
+查看：
+gpresult /r
+
+
+
+九、本节课常用命令总结
+命令	作用
+whoami	查看当前登录身份
+whoami /all	查看用户权限和组信息
+whoami /groups	查看当前用户所属组
+ipconfig /all	查看 IP 和 DNS 配置
+nltest /dsgetdc:corp.local	查询域控制器
+nltest /dclist:corp.local	查询域控制器列表
+gpupdate /force	强制刷新组策略
+gpresult /r	查看组策略结果
+set logonserver	查看当前登录的域控制器
+klist	查看 Kerberos 票据
+nslookup corp.local	查询域 DNS 记录
+
+特别推荐掌握：
+whoami /all
+nltest /dsgetdc:corp.local
+klist
+gpresult /r
+
+
+它们在 Windows 域环境排查和安全测试中非常实用。
+
+十、本节课知识总结
+今天我们学习了 Windows 域安全的基础架构。
+知识点	需要掌握的内容
+Windows Domain	域集中管理机制
+Active Directory	活动目录服务
+Domain Controller	域控制器
+Domain User	域用户
+Group	域组和权限管理
+OU	组织单位
+GPO	组策略
+Kerberos	域身份认证协议
+TGT	票据授予票据
+Golden Ticket	黄金票据攻击原理
+
+最重要的是理解它们之间的关系：
+Active Directory
+      |
+      v
+Domain Controller
+      |
+      +------ 域用户管理
+      |
+      +------ 域组管理
+      |
+      +------ 组策略 GPO
+      |
+      +------ Kerberos 认证
+      |
+      v
+企业 Windows 内网统一管理
+
+
+
+十一、本节课练习题
+知识检测：6道选择题
+6/6 已作答
+
+1. Windows 域环境中，主要负责集中管理用户和计算机的服务是什么？
+
+A. DNS
+
+B. Active Directory
+
+C. DHCP
+
+D. IIS
+
+回答正确
+
+Active Directory 是 Windows 域的目录服务。
+
+
+
+2. 域控制器通常使用哪个端口提供 Kerberos 认证？
+
+A. 21
+
+B. 22
+
+C. 88
+
+D. 3306
+
+回答正确
+
+Kerberos 默认使用 TCP/UDP 88 端口。
+
+
+
+3. GPO 的主要作用是什么？
+
+A. 分配 IP 地址
+
+B. 统一管理用户和计算机策略
+
+C. 加密硬盘
+
+D. 解析域名
+
+回答正确
+
+组策略用于集中配置安全策略和系统设置。
+
+
+
+4. Kerberos 中，TGT 的作用是什么？
+
+A. 直接代替用户密码访问所有服务
+
+B. 用于向 TGS 申请服务票据
+
+C. 保存 DNS 记录
+
+D. 管理 Windows 防火墙
+
+回答正确
+
+TGT 是后续申请服务票据的重要凭据。
+
+
+
+5. Golden Ticket 攻击通常与哪个账户的密钥有关？
+
+A. Guest
+
+B. Administrator
+
+C. krbtgt
+
+D. DefaultAccount
+
+回答正确
+
+krbtgt 账户密钥用于 Kerberos TGT 的签发和验证。
+
+
+
+6. Windows 中查看当前 Kerberos 票据使用什么命令？
+
+A. klist
+
+B. ipconfig
+
+C. netstat
+
+D. tasklist
+
+回答正确
+
+klist 可以列出当前登录会话中的 Kerberos 票据。
+
+
+得分：100分
+重新答题
+
+十二、下一课学习内容
+第12课 · 下一课
+Windows 日志分析与安全审计
+核心知识点：
+- Windows 事件查看器（Event Viewer）
+- Security 安全日志
+- 登录成功与失败事件
+- Windows 登录事件 ID（4624、4625、4672）
+- 账户创建与权限变更日志
+- Windows 入侵痕迹排查
+  
+  下一课目标：
+能够通过 Windows 事件日志判断谁登录过系统、是否有人暴力破解密码、是否发生异常权限提升，以及如何寻找入侵痕迹。
+
+课程安排说明： Linux 日志分析与入侵痕迹排查也会安排在后续课程中，不会遗漏。第11课先把 Windows 域、AD 和 Kerberos 的基础打牢，后面再深入域渗透与内网攻防
