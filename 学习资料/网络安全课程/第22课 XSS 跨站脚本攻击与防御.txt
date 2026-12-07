@@ -1,0 +1,409 @@
+第22课：XSS 跨站脚本攻击与防御
+本课学习内容：
+- 反射型 XSS（Reflected XSS）
+- 存储型 XSS（Stored XSS）
+- DOM 型 XSS（DOM-based XSS）
+- XSS 漏洞检测与利用原理
+- XSS 防御与安全编码
+
+
+
+
+
+
+
+
+g2.com
+
+
+一、什么是 XSS？
+XSS，全称 Cross-Site Scripting，中文叫作跨站脚本攻击。
+
+它是一种常见的 Web 安全漏洞。
+
+简单理解：
+
+攻击者把恶意 JavaScript 代码注入网页，当其他用户访问这个网页时，浏览器可能会执行这些代码。
+
+举个例子：
+
+假设我们有一个网站：
+
+http://192.168.79.22:8080/
+
+网站有一个留言功能，用户可以输入留言：
+你好，欢迎来到我的网站！
+
+
+正常情况下，网页显示：
+用户留言
+
+你好，欢迎来到我的网站！
+
+但是，如果攻击者输入：
+<script>alert('XSS漏洞')</script>
+
+
+如果网站没有正确处理用户输入，浏览器可能会执行 JavaScript，弹出对话框。
+浏览器执行效果示意
+JavaScript Alert
+XSS漏洞
+代码被执行
+
+
+这就是一个简单的 XSS 漏洞。
+
+注意：XSS 并不是让攻击者直接控制服务器，而是让恶意脚本在受害者的浏览器环境中执行。
+二、XSS 的三种类型
+这是本课最重要的知识点。
+
+
+
+
+
+
+
+
+
+
+1. 反射型 XSS
+
+恶意代码通过 URL 参数或请求数据传入服务器，服务器未经安全处理就将其返回到网页中。
+
+特点：通常需要诱导用户访问特制链接。
+
+
+
+
+
+
+
+
+
+
+
+
+
+2. 存储型 XSS
+
+攻击者提交恶意内容，网站将其保存到数据库，其他用户浏览相关页面时，恶意脚本可能被执行。
+
+特点：恶意内容可以长期存在，影响多个访问者。
+
+
+
+
+
+
+
+
+
+
+
+
+
+3. DOM 型 XSS
+
+浏览器端 JavaScript 不安全地处理用户可控数据，修改 DOM 时导致恶意脚本执行。
+
+特点：可能完全发生在浏览器端，不需要服务器返回恶意 HTML。
+
+
+
+2.1 反射型 XSS
+假设网站有一个搜索功能：
+http://example.com/search.php?q=hello
+
+
+网站直接把搜索内容显示到页面：
+<?php
+echo $_GET['q'];
+?>
+
+
+如果攻击者传入：
+?q=<script>alert(1)</script>
+
+
+服务器把输入原样返回，浏览器就可能执行脚本。
+
+漏洞关键：用户输入未经安全处理，直接进入 HTML 页面。
+2.2 存储型 XSS
+假设网站有一个留言板。
+
+正常留言：
+今天学习网络安全！
+
+
+恶意留言：
+<script>alert('Stored XSS')</script>
+
+
+如果网站直接把留言保存到数据库，并在其他用户访问留言页面时原样输出，就可能触发存储型 XSS。
+
+攻击流程：
+攻击者提交恶意留言
+
+网站保存到数据库
+
+其他用户访问留言页面
+
+浏览器执行恶意脚本
+
+
+2.3 DOM 型 XSS
+DOM 是什么？
+
+DOM 全称 Document Object Model，中文叫文档对象模型。
+
+简单理解：浏览器把 HTML 页面解析成一个可以通过 JavaScript 操作的对象结构。
+
+例如：
+<div id="result"></div>
+
+<script>
+document.getElementById("result").innerHTML =
+    location.hash.substring(1);
+</script>
+
+
+如果 URL 的 Fragment 部分包含不可信 HTML，代码又直接使用 innerHTML，就可能造成 DOM 型 XSS。
+
+这里涉及两个重要概念：
+- Source（数据源）：攻击者可以控制的数据，例如 location.hash、location.search。
+- Sink（危险接收点）：可能执行或解析不可信内容的位置，例如 innerHTML、document.write()。
+安全写法：
+document.getElementById("result").textContent =
+    location.hash.substring(1);
+
+
+textContent 会将内容作为普通文本处理，而不是解析成 HTML。
+三、三种 XSS 的区别
+对比项目	反射型	存储型	DOM 型
+恶意数据	请求参数	数据库内容等	浏览器可控数据
+是否需要存储	不需要	通常需要	不需要
+主要执行位置	浏览器	浏览器	浏览器
+常见入口	URL、表单	留言、评论	URL、DOM
+典型特点	一次请求反射	持久化影响	客户端处理不安全
+
+四、XSS 实验环境
+本课程继续使用你之前搭建的实验环境：
+虚拟机	IP 地址	用途
+Kali Linux	192.168.79.20	安全测试机
+Metasploitable 2	192.168.79.21	漏洞靶机
+Ubuntu 16.04	192.168.79.22	DVWA 靶场
+
+之前创建的 DVWA Docker 容器映射端口为 8080。
+DVWA 访问地址
+http://192.168.79.22:8080/
+ 复制靶场地址
+4.1 登录 DVWA
+打开浏览器访问上面的地址。
+
+DVWA 默认登录信息：
+项目	内容
+Username	admin
+Password	password
+
+登录后进入：
+
+DVWA Security
+
+将安全等级设置为：
+Low
+点击 Submit 保存。
+
+
+
+
+
+
+
+
+audreybetsy.medium.com
+
+
+4.2 反射型 XSS 实验
+左侧菜单选择：
+
+XSS (Reflected)
+
+在输入框输入：
+<script>alert('Reflected XSS')</script>
+
+
+点击 Submit。
+
+如果弹出 JavaScript 对话框，说明这个测试输入在当前安全等级下被浏览器执行了。
+
+
+
+
+
+
+
+
+cnblogs.com
+
+
+4.3 存储型 XSS 实验
+左侧菜单选择：
+
+XSS (Stored)
+
+在留言框输入：
+<script>alert('Stored XSS')</script>
+
+
+填写姓名后提交。
+
+如果网站保存了这条留言，那么刷新页面后仍然触发弹窗，就说明恶意内容被持久化并在页面中执行。
+
+
+
+
+
+
+
+
+medium.com
+
+
+注意： 仅在自己的 DVWA 实验环境操作。实验结束后删除恶意留言，避免其他实验访问者触发。
+4.4 DOM 型 XSS 实验
+左侧菜单选择：
+
+XSS (DOM)
+
+观察页面的 URL 参数变化，以及页面如何根据参数显示内容。
+
+可以在自己的靶场中测试以下输入：
+http://192.168.79.22:8080/vulnerabilities/xss_d/?default=English
+
+
+重点观察页面 JavaScript 如何获取 URL 参数，以及如何将参数插入 DOM。
+五、XSS 的危害
+XSS 的危害取决于运行环境、浏览器安全策略和网站防护情况。
+
+常见风险包括：
+1. 页面内容被篡改。
+2. 恶意弹窗和钓鱼页面。
+3. 以受害者身份执行网站允许的操作。
+4. 读取页面中可访问的敏感信息。
+5. 窃取未受到充分保护的会话相关数据。
+特别注意：
+
+如果 Cookie 设置了 HttpOnly，JavaScript 通常无法通过 document.cookie 读取该 Cookie。
+
+但是，HttpOnly 并不能彻底阻止 XSS，恶意脚本仍可能以当前用户身份执行页面操作。
+六、XSS 防御方法
+6.1 HTML 输出编码
+不要直接把用户输入拼接进 HTML。
+
+PHP 示例：
+<?php
+echo htmlspecialchars(
+    $_GET['q'],
+    ENT_QUOTES | ENT_SUBSTITUTE,
+    'UTF-8'
+);
+?>
+
+
+作用：将特殊字符编码，使其作为普通文本输出。
+6.2 JavaScript 使用安全 DOM API
+不安全写法：
+element.innerHTML = userInput;
+
+
+安全写法：
+element.textContent = userInput;
+
+
+6.3 设置 HttpOnly Cookie
+Set-Cookie: session_id=abc123; HttpOnly; Secure; SameSite=Lax
+
+
+- HttpOnly：限制 JavaScript 读取 Cookie。
+- Secure：只通过 HTTPS 发送 Cookie。
+- SameSite：限制部分跨站请求携带 Cookie 的情况。
+6.4 配置 CSP
+CSP 全称 Content Security Policy，中文叫内容安全策略。
+
+例如：
+Content-Security-Policy: default-src 'self'; script-src 'self'
+
+
+它可以限制网页允许加载和执行的脚本来源。
+
+CSP 是纵深防御措施，不能替代输入处理和上下文输出编码。
+七、XSS 与 CSRF 的区别
+这两个漏洞很容易混淆。
+对比	XSS	CSRF
+中文	跨站脚本攻击	跨站请求伪造
+核心问题	恶意脚本执行	用户被诱导发送请求
+攻击方式	注入脚本	伪造请求
+主要防御	输出编码、CSP	CSRF Token、SameSite 等
+
+一句话记忆：
+
+XSS 是让浏览器执行不该执行的脚本；CSRF 是让浏览器发送用户不想发送的请求。
+八、本课知识总结
+本课必须掌握：
+- [ ] 理解 XSS 的基本原理。
+- [ ] 能够区分反射型 XSS。
+- [ ] 能够区分存储型 XSS。
+- [ ] 能够区分 DOM 型 XSS。
+- [ ] 掌握 Source 和 Sink 的概念。
+- [ ] 理解 innerHTML 与 textContent 的区别。
+- [ ] 掌握 HTML 输出编码。
+- [ ] 理解 HttpOnly、SameSite 和 CSP 的作用。
+- [ ] 能够在 DVWA 中完成反射型和存储型 XSS 实验。
+九、课后练习
+练习1： XSS 的英文全称是什么？
+
+A. Cross-Site Scripting
+
+B. Cross-System Security
+
+C. Cross-Server Scanning
+
+回答正确！
+
+练习2： 哪一种 XSS 会把恶意内容保存到数据库？
+
+A. 反射型 XSS
+
+B. 存储型 XSS
+
+C. DOM 型 XSS
+
+回答正确！
+
+练习3： 以下哪种 JavaScript 写法更适合安全地显示普通用户输入？
+
+A. innerHTML
+
+B. textContent
+
+C. document.write()
+
+回答正确！
+
+练习4： HttpOnly 的主要作用是什么？
+
+A. 防止 JavaScript 读取 Cookie
+
+B. 加密整个网页
+
+C. 阻止所有跨站请求
+
+回答正确！
+
+ Share
+
+下一课预告：
+
+第23课：CSRF 跨站请求伪造与防御
+
+学习内容：CSRF 原理、GET/POST 请求伪造、CSRF Token、SameSite Cookie、DVWA 实战。

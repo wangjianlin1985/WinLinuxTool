@@ -1,0 +1,528 @@
+第34课：内网横向移动风险与防御
+网络安全实战课程
+ 第34 / 60课
+
+
+本课学习三个核心内容：
+1. 凭据保护：攻击者拿到一台电脑的权限后，如何利用保存的密码、登录凭据和令牌访问其他机器。
+2. 远程管理安全：Windows 的 RDP、SMB、WinRM、PsExec 等远程管理机制可能带来什么风险。
+3. 访问控制：如何限制普通用户访问其他服务器，防止一台机器被攻破后整个内网跟着沦陷。
+这节课非常重要，因为真实企业内网安全事件中，攻击者往往不是攻破一台电脑就结束，而是尝试从一台主机逐步扩大控制范围。
+一、什么是内网横向移动？
+假设企业内网有三台 Windows 电脑：
+PC-01：办公电脑
+
+192.168.79.101
+假设已被入侵
+
+窃取凭据 / 利用远程管理权限
+
+PC-02
+
+192.168.79.102
+业务电脑
+
+
+SRV-01
+
+192.168.79.103
+服务器
+
+
+
+示意图：从初始失陷主机向其他内网主机扩展访问权限
+
+这种从一台已经控制的主机，进一步访问其他主机的行为，就叫做 横向移动（Lateral Movement）。
+
+注意区分：
+概念	含义
+初始入侵	攻击者进入一台主机
+权限提升	从普通用户提升为更高权限
+横向移动	从一台主机转移到其他主机
+权限维持	试图长期保留访问能力
+
+二、攻击者为什么能横向移动？
+常见原因有以下几种：
+1. 多台电脑使用相同密码
+例如：
+- PC-01：Administrator / Admin@123
+- PC-02：Administrator / Admin@123
+- SRV-01：Administrator / Admin@123
+如果一台电脑的管理员密码泄露，其他使用相同密码的电脑也可能面临风险。
+
+这就是企业内网常见的凭据复用问题。
+2. Windows 保存了登录凭据
+Windows 提供凭据管理机制，用户可能保存：
+- 网络共享访问凭据
+- 远程桌面登录凭据
+- Windows 服务使用的账户凭据
+- 自动登录信息
+攻击者如果获得足够的本地权限，可能尝试获取这些凭据。
+3. 远程管理端口开放过多
+常见服务：
+服务	默认端口	用途
+RDP	TCP 3389	远程桌面
+SMB	TCP 445	文件共享
+WinRM	TCP 5985	HTTP 远程管理
+WinRM	TCP 5986	HTTPS 远程管理
+
+这些服务本身并不是漏洞，但如果缺乏身份验证、网络隔离和权限控制，就可能成为横向移动的通道。
+三、实战一：检查 Windows 保存的凭据
+这部分在 Windows PowerShell 中执行。
+1. 查看当前用户保存的凭据
+cmdkey /list
+
+
+可能看到类似结果：
+目标: Domain:target=TERMSRV/192.168.79.103
+类型: 域密码
+用户: administrator
+
+
+这里的 TERMSRV 通常表示远程桌面相关凭据。
+
+注意：cmdkey /list 只能查看凭据条目，不能直接显示保存的明文密码。
+2. 查看当前登录用户
+whoami
+
+
+查看当前用户权限：
+whoami /priv
+
+
+查看当前用户所属组：
+whoami /groups
+
+
+重点关注：
+- 是否属于 Administrators。
+- 是否拥有不必要的高权限。
+- 是否具有远程管理相关权限。
+3. 查看当前登录会话
+query user
+
+
+查看当前系统登录的用户。
+
+还可以执行：
+klist
+
+
+查看当前用户的 Kerberos 票据缓存。
+
+Kerberos 是 Windows 域环境的重要身份认证机制。票据如果被不当获取或滥用，可能成为访问其他域内资源的凭据。
+
+防御重点：
+- 不要在普通办公电脑上使用域管理员账户。
+- 不要让多台服务器共用管理员密码。
+- 使用 Windows LAPS 管理本地管理员密码。
+- 对高权限账户启用 MFA（适用的远程访问场景）。
+- 限制管理员账户登录普通办公电脑。
+
+四、实战二：检查 Windows 远程管理服务
+我们逐一检查 RDP、SMB 和 WinRM。
+1. 检查 RDP 远程桌面
+查看远程桌面是否启用：
+Get-ItemProperty `
+"HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server" `
+-Name fDenyTSConnections
+
+
+返回值：
+值	含义
+0	允许远程桌面连接
+1	禁止远程桌面连接
+
+查看 RDP 服务：
+Get-Service TermService
+
+
+查看 3389 端口：
+Get-NetTCPConnection -LocalPort 3389 -State Listen
+
+
+如果没有输出，说明当前没有发现该端口处于监听状态。
+
+查看远程桌面防火墙规则：
+Get-NetFirewallRule -DisplayGroup "Remote Desktop" |
+Format-Table DisplayName,Enabled,Profile,Direction,Action
+
+
+防御建议：
+- 不需要远程桌面就关闭。
+- 限制允许远程登录的用户。
+- 仅允许管理网段访问 3389。
+- 开启网络级别身份验证（NLA）。
+- 不要直接将 RDP 暴露到公网。
+2. 检查 SMB 文件共享
+SMB 默认使用 TCP 445。
+
+检查端口：
+Get-NetTCPConnection -LocalPort 445 -State Listen
+
+
+检查 SMB 服务配置：
+Get-SmbServerConfiguration |
+Select-Object EnableSMB1Protocol,EnableSMB2Protocol,
+RequireSecuritySignature,EnableSecuritySignature
+
+
+重点关注：
+配置	安全意义
+EnableSMB1Protocol	SMB1 是否启用
+EnableSMB2Protocol	SMB2/3 是否启用
+RequireSecuritySignature	是否强制 SMB 签名
+EnableSecuritySignature	是否支持 SMB 签名
+
+SMB1 是过时协议，现代 Windows 环境通常不应该继续使用它。
+
+查看当前共享目录：
+Get-SmbShare
+
+
+查看共享访问权限：
+Get-SmbShareAccess -Name "共享名称"
+
+
+例如：
+Get-SmbShareAccess -Name "Public"
+
+
+如果共享目录允许 Everyone 完全控制，那么任何能够通过认证并满足访问条件的用户，都可能拥有过大的操作权限。
+
+注意：Everyone 权限不等于匿名访问，仍然要结合共享权限、NTFS 权限和身份验证策略判断实际风险。
+3. 检查 WinRM 远程管理
+WinRM 是 Windows Remote Management 的简称。
+
+它可以通过 PowerShell Remoting 管理远程 Windows 主机。
+
+检查服务：
+Get-Service WinRM
+
+
+检查监听器：
+winrm enumerate winrm/config/listener
+
+
+检查端口：
+Get-NetTCPConnection -LocalPort 5985,5986 -State Listen
+
+
+查看 PowerShell 远程管理配置：
+Get-PSSessionConfiguration
+
+
+如果普通办公电脑不需要远程 PowerShell 管理，就没有必要随意开放 WinRM。
+
+五、实战三：模拟内网主机暴露面检查
+现在切换到 Kali Linux。
+
+本实验只扫描你自己的实验网段和授权主机。
+
+假设实验环境：
+主机	IP
+Kali	192.168.79.20
+Ubuntu DVWA	192.168.79.22
+Windows 测试机	使用实际 IP
+
+先确认网络连通：
+ip addr
+
+
+查看网关：
+ip route
+
+
+1. 检查 Windows 常见远程管理端口
+假设 Windows 测试机 IP 为 192.168.79.30：
+sudo nmap -sT -sV -p 135,139,445,3389,5985,5986 192.168.79.30
+
+
+参数解释：
+参数	作用
+-sT	TCP 连接扫描
+-sV	识别服务版本
+-p	指定端口
+
+可能得到类似结果：
+PORT     STATE SERVICE
+135/tcp  open  msrpc
+139/tcp  open  netbios-ssn
+445/tcp  open  microsoft-ds
+3389/tcp open  ms-wbt-server
+5985/tcp open  wsman
+
+
+这说明目标开放了多个远程管理或网络服务。
+
+但要注意：
+
+端口开放不代表存在漏洞，更不代表已经获得目标权限。
+2. 生成安全检查记录
+在 Kali 中创建课程目录：
+mkdir -p ~/python-security/lesson34
+cd ~/python-security/lesson34
+
+
+保存扫描结果：
+sudo nmap -sT -sV -p 135,139,445,3389,5985,5986 \
+192.168.79.30 -oN windows_ports.txt
+
+
+查看结果：
+cat windows_ports.txt
+
+
+这样就形成了一份基础的内网远程管理服务暴露面记录。
+六、横向移动常见技术及防御原理
+这里重点理解攻击者可能利用哪些合法的 Windows 功能，以及防守人员如何识别。
+技术	原理	防御措施
+SMB 横向访问	利用共享目录或远程管理权限	限制 445、最小权限
+RDP 横向访问	使用远程桌面登录其他主机	限制登录用户和来源 IP
+WinRM 横向访问	使用 PowerShell 远程管理	限制管理来源和账户
+凭据复用	多台机器使用相同密码	Windows LAPS、独立密码
+Kerberos 票据滥用	滥用身份认证票据	保护票据、监控异常认证
+NTLM 认证滥用	利用不安全的 NTLM 认证环境	限制 NTLM、优先使用 Kerberos
+
+这里要理解一个重要概念：
+
+横向移动不一定需要利用软件漏洞。
+
+如果攻击者获得了一个合法管理员账户，并且该账户可以访问其他服务器，那么即使服务器没有任何软件漏洞，也可能遭到入侵。
+七、实战四：Windows 安全审计
+这是本课最重要的防御实验。
+
+我们不仅要知道哪些服务开放，还要知道有没有人在使用这些服务进行异常登录。
+1. 查看 Windows 登录成功事件
+Windows 事件查看器记录了用户登录活动。
+
+打开：
+eventvwr.msc
+
+
+进入：
+Windows 日志
+    └── 安全
+
+
+重点关注以下事件 ID：
+事件 ID	含义
+4624	登录成功
+4625	登录失败
+4648	使用显式凭据尝试登录
+4672	为新登录分配特殊权限
+4776	NTLM 身份验证
+4769	Kerberos 服务票据请求
+
+其中 4624 非常重要。
+2. 使用 PowerShell 查询远程登录记录
+查询最近的登录成功事件：
+Get-WinEvent -FilterHashtable @{
+    LogName='Security'
+    Id=4624
+} -MaxEvents 20 |
+Format-List TimeCreated,Id,Message
+
+
+重点观察登录类型（Logon Type）。
+登录类型	含义
+2	本地交互式登录
+3	网络登录，例如 SMB
+5	服务登录
+10	远程交互式登录，例如 RDP
+
+例如，发现：
+Event ID: 4624
+Logon Type: 10
+Account Name: administrator
+Source Network Address: 192.168.79.101
+
+
+说明某账户发生了来自该 IP 的远程交互式登录。
+
+如果发现办公电脑突然使用管理员账户登录服务器，就应该进一步调查。
+
+注意：登录类型 3 不等于恶意横向移动，正常文件共享也会产生此类事件。
+3. 查询登录失败记录
+Get-WinEvent -FilterHashtable @{
+    LogName='Security'
+    Id=4625
+} -MaxEvents 20 |
+Format-List TimeCreated,Message
+
+
+如果短时间内出现大量失败登录，可能涉及：
+- 密码猜测。
+- 错误配置的服务账户。
+- 自动化程序使用过期密码。
+- 未授权的登录尝试。
+要结合来源 IP、账户名称和时间判断。
+4. 检查审计策略
+执行：
+auditpol /get /category:*
+
+
+查看当前 Windows 审计策略。
+
+重点关注：
+- 登录/注销。
+- 账户登录。
+- 账户管理。
+- 特权使用。
+- 对象访问。
+如果相关审计策略没有启用，就可能无法获得足够的安全事件记录。
+
+八、实战五：加固 Windows 远程管理
+现在开始做防御配置。
+
+以下操作建议先在测试机上进行，不要直接在正在使用的远程服务器上执行，以免把自己锁在系统外面。
+1. 禁用 SMB1
+先查看：
+Get-SmbServerConfiguration |
+Select-Object EnableSMB1Protocol
+
+
+如果确认没有旧设备依赖 SMB1，可以执行：
+Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force
+
+
+再次检查：
+Get-SmbServerConfiguration |
+Select-Object EnableSMB1Protocol
+
+
+2. 启用 SMB 签名
+先检查：
+Get-SmbServerConfiguration |
+Select-Object RequireSecuritySignature
+
+
+对于支持 SMB 签名的现代环境，可以强制要求服务器端 SMB 签名：
+Set-SmbServerConfiguration `
+-RequireSecuritySignature $true -Force
+
+
+SMB 签名可以帮助防止网络通信被中间人篡改，但它不能替代身份验证和访问控制。
+3. 禁止不必要的 RDP
+如果这台机器不需要远程桌面：
+Set-ItemProperty `
+"HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server" `
+-Name fDenyTSConnections -Value 1
+
+
+然后检查：
+Get-ItemProperty `
+"HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server" `
+-Name fDenyTSConnections
+
+
+返回 1 表示已经禁止远程桌面连接。
+4. 加固 WinRM
+如果机器完全不需要 PowerShell 远程管理，可以在确认没有管理依赖后执行：
+Disable-PSRemoting -Force
+
+
+这会调整 PowerShell 远程管理配置，不代表所有 WinRM 相关功能和网络监听都必然被关闭。
+
+因此还需要检查：
+Get-Service WinRM
+
+
+以及：
+winrm enumerate winrm/config/listener
+
+
+不要在生产服务器上未经评估就禁用远程管理。
+
+九、企业级防御：Windows LAPS 与 Credential Guard
+这两个技术值得重点学习。
+1. Windows LAPS
+
+
+
+
+LAPS 全称 Local Administrator Password Solution。
+
+它解决一个非常现实的问题：
+
+假设企业有100台 Windows 电脑，如果100台电脑都使用相同的本地 Administrator 密码，那么一台电脑密码泄露，就可能影响其他电脑。
+
+LAPS 的做法：
+- 每台电脑使用独立的本地管理员密码。
+- 自动定期轮换密码。
+- 将密码安全地存储在受控目录中。
+- 只有经过授权的管理员才能读取密码。
+这样，即使一台电脑的本地管理员密码泄露，也不会直接导致其他电脑使用相同密码而受到影响。
+2. Windows Defender Credential Guard
+
+
+
+
+Credential Guard 利用虚拟化安全技术（VBS），隔离保护部分身份验证凭据。
+
+主要防护目标：
+- 减少凭据被恶意程序读取的风险。
+- 保护部分 NTLM 凭据和 Kerberos 派生凭据。
+- 降低凭据窃取后被用于横向移动的风险。
+检查设备是否支持 VBS：
+Get-CimInstance `
+-ClassName Win32_DeviceGuard `
+-Namespace root\Microsoft\Windows\DeviceGuard |
+Format-List *
+
+
+注意：Credential Guard 并不是万能的，不能防止所有凭据盗窃、令牌滥用和账户接管。
+
+十、本课知识总结
+横向移动防御体系
+第一层：身份安全
+- Windows LAPS
+- 独立管理员密码
+- MFA
+- 最小权限原则
+
+第二层：网络安全
+- 网络分段
+- 限制 SMB 445
+- 限制 RDP 3389
+- 限制 WinRM 5985/5986
+
+第三层：主机安全
+- Credential Guard
+- SMB 签名
+- 禁用 SMB1
+- Defender 安全防护
+
+第四层：安全监控
+- 4624 登录成功
+- 4625 登录失败
+- 4648 显式凭据
+- 4769 Kerberos 票据请求
+
+
+十一、课后实战作业
+建议直接在你的 Windows 测试环境中完成。
+实验完成情况
+0/9
+
+
+
+[ ] 使用 cmdkey /list 检查当前用户保存的凭据
+[ ] 使用 whoami /priv 查看当前用户权限
+[ ] 检查 Windows 是否启用 RDP
+[ ] 检查 SMB1 和 SMB 签名配置
+[ ] 检查 WinRM 服务及监听器
+[ ] 使用 Kali Nmap 扫描授权 Windows 测试机的六个端口
+[ ] 使用 PowerShell 查询最近20条 4624 登录事件
+[ ] 查询最近20条 4625 登录失败事件
+[ ] 整理一份 Windows 内网远程管理安全审计报告
+
+本课最重要的结论：
+
+内网横向移动真正可怕的地方，不是某个端口开放，而是身份权限、网络访问和远程管理权限之间缺乏隔离。
+
+下一课：
+
+第35课：Windows 持久化机制与恶意程序驻留检测
+
+学习注册表启动项、计划任务、Windows 服务、启动文件夹，以及如何排查系统中的异常持久化行为。

@@ -1,0 +1,603 @@
+第29课 JWT、OAuth2 与认证安全
+学习内容： Token、签名验证、JWT 漏洞、OAuth2 授权流程、认证安全测试。
+一、本节课学习目标
+学完这一课，你需要真正理解以下问题：
+1. JWT 到底是什么？为什么网站登录后会返回 Token？
+2. JWT 的 Header、Payload、Signature 分别有什么作用？
+3. 为什么修改 JWT 中的用户名可能导致身份伪造？
+4. JWT 签名验证是怎么工作的？
+5. 什么是 alg:none、弱密钥、签名绕过？
+6. OAuth2 是什么？它和 JWT 有什么区别？
+7. 如何使用 Burp Suite 分析和测试 JWT 认证漏洞？
+二、JWT 是什么？
+JWT 全称 JSON Web Token，是一种用于在不同系统之间传递声明信息的令牌格式。
+
+假设你登录了一个网站：
+http://192.168.79.22:8080
+
+
+输入用户名和密码：
+username=admin
+password=123456
+
+
+服务器验证成功后，可能返回：
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+
+{
+  "code": 200,
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+
+
+这个 Token 就是服务器签发给你的身份凭证。
+
+之后访问用户信息接口：
+GET /api/user/profile HTTP/1.1
+Host: example.com
+Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
+
+
+服务器收到 Token 后，验证它的签名和有效期，再决定是否允许访问。
+
+注意：JWT 不等于加密。 常见的 JWT 只是 Base64URL 编码，任何拿到 Token 的人都可以解码查看 Payload。
+三、JWT 的三个组成部分
+JWT 通常由三个部分组成，中间用英文句点 . 分隔。
+Header.Payload.Signature
+
+
+JWT 结构示意
+Header
+声明签名算法、Token 类型
+
+.
+Payload
+用户身份、权限、过期时间等信息
+
+.
+Signature
+数字签名，用于验证数据完整性和真实性
+
+
+1. Header（头部）
+示例：
+{
+  "alg": "HS256",
+  "typ": "JWT"
+}
+
+
+字段解释：
+字段	说明
+alg	签名算法
+typ	Token 类型
+
+常见算法：
+- HS256：HMAC-SHA256，对称密钥签名。
+- HS384：HMAC-SHA384。
+- HS512：HMAC-SHA512。
+- RS256：RSA 非对称签名。
+- ES256：椭圆曲线数字签名。
+2. Payload（载荷）
+示例：
+{
+  "sub": "10001",
+  "username": "admin",
+  "role": "admin",
+  "iat": 1796500000,
+  "exp": 1796503600
+}
+
+
+常见字段：
+字段	含义
+sub	用户主体标识
+iss	签发者
+aud	接收方
+iat	签发时间
+exp	过期时间
+nbf	生效时间
+jti	Token 唯一标识
+
+特别注意：
+
+role=admin 并不是一个自动生效的管理员权限。
+
+它只是 Token 里面的一段数据。服务器必须验证签名，并且正确执行服务端权限检查。
+3. Signature（签名）
+HS256 的签名原理：
+signature = HMAC_SHA256(    secret,    base64url(header) + "." + base64url(payload))
+
+
+
+假设服务器密钥为：
+my-secret-key
+
+
+服务器使用密钥计算签名。
+
+用户每次请求时，服务器重新计算签名并进行比较。
+
+如果 Payload 被修改，签名通常就不匹配，Token 应该被拒绝。
+
+这就是 JWT 防止数据被篡改的核心机制。
+四、实战一：自己生成和解析 JWT
+我们先在 Kali 中安装 Python JWT 库。
+source ~/python-security/venv/bin/activate
+pip install PyJWT
+
+
+查看安装结果：
+pip show PyJWT
+
+
+创建实验目录：
+mkdir -p ~/jwt-lab
+cd ~/jwt-lab
+nano jwt_demo.py
+
+
+编写完整代码：
+import jwtimport datetime# 实验密钥，生产环境必须使用高强度随机密钥SECRET_KEY = "lab-secret-key-change-me"# 构造用户身份信息payload = {    "sub": "10001",    "username": "admin",    "role": "admin",    "iat": datetime.datetime.now(datetime.timezone.utc),    "exp": datetime.datetime.now(        datetime.timezone.utc    ) + datetime.timedelta(hours=1)}# 生成 JWTtoken = jwt.encode(    payload,    SECRET_KEY,    algorithm="HS256")print("生成的 JWT：")print(token)print("\n解析 JWT（不验证签名，仅用于观察）")decoded = jwt.decode(    token,    options={
+
+
+
+运行：
+python jwt_demo.py
+
+
+你会看到三个结果：
+1. 生成一串 JWT。
+2. 解码后看到用户名、角色和过期时间。
+3. 使用正确密钥验证签名成功。
+这里有个重要区别：
+jwt.decode(    token,    options={"verify_signature": False})
+
+
+
+这只是读取数据，不代表 Token 合法。
+
+而：
+jwt.decode(    token,    SECRET_KEY,    algorithms=["HS256"])
+
+
+
+才会验证签名。
+
+生产环境绝对不能关闭签名验证。
+五、实战二：JWT 篡改漏洞
+这是本节最重要的实验之一。
+
+假设网站签发了以下 Token：
+{
+  "sub": "10002",
+  "username": "user01",
+  "role": "user"
+}
+
+
+攻击者解码 Payload 后，发现用户角色保存在：
+{
+  "role": "user"
+}
+
+
+攻击者希望把它改成：
+{
+  "role": "admin"
+}
+
+
+但是，修改 Payload 后，原来的签名就不再匹配。
+
+我们通过 Python 模拟。
+
+创建文件：
+nano jwt_tamper.py
+
+
+完整代码：
+import jwtimport base64import jsonSECRET_KEY = "lab-secret-key-change-me"# 服务器签发的普通用户 Tokenpayload = {    "username": "user01",    "role": "user"}token = jwt.encode(    payload,    SECRET_KEY,    algorithm="HS256")print("原始 Token：")print(token)# 分割 JWTheader, body, signature = token.split(".")# Base64URL 解码 Payloaddecoded = base64.urlsafe_b64decode(    body + "=" * (-len(body) % 4))data = json.loads(decoded)print("\n原始用户角色：")print(data["role"])# 修改角色data["role"] = "admin"# 重新编码 Payloadnew_body = base64.urlsafe_b64encode(
+
+
+
+运行：
+python jwt_tamper.py
+
+
+预期结果
+原始用户角色：
+user
+
+篡改后的 Token：
+eyJ...
+
+尝试验证篡改后的 Token
+验证失败： Signature verification failed
+
+
+为什么篡改失败？
+原始签名是根据以下内容计算的：
+Header.Payload.密钥
+
+
+我们修改了 Payload：
+role=user
+
+
+变成：
+role=admin
+
+
+但是没有服务器密钥，攻击者无法计算出正确的 HS256 签名。
+
+所以服务器验证失败。
+
+安全结论：不能仅仅因为 Payload 中写着 admin 就相信用户是管理员。
+六、实战三：JWT 弱密钥风险
+上面的实验中，服务器密钥是：
+lab-secret-key-change-me
+
+
+如果生产环境使用：
+123456
+
+
+或者：
+admin
+
+
+这就可能产生弱密钥风险。
+
+因为 HS256 使用的是对称密钥，签发 Token 和验证 Token 都依赖同一把密钥。
+
+如果攻击者猜到了密钥，就可能自行生成签名正确的 Token。
+
+我们在本地模拟这一过程。
+
+创建：
+nano jwt_weakkey.py
+
+
+import jwt# 模拟服务器错误使用弱密钥WEAK_SECRET = "123456"# 攻击者掌握了弱密钥forged_payload = {    "username": "admin",    "role": "admin"}# 生成一个签名合法的管理员 Tokenforged_token = jwt.encode(    forged_payload,    WEAK_SECRET,    algorithm="HS256")print("伪造的管理员 Token：")print(forged_token)# 模拟服务器验证try:    result = jwt.decode(        forged_token,        WEAK_SECRET,        algorithms=["HS256"]    )    print("\n服务器验证成功：")    print(result)except jwt.InvalidTokenError as e:    print("验证失败：", e)
+
+
+
+运行：
+python jwt_weakkey.py
+
+
+你会发现：验证成功！
+
+这并不是 PyJWT 出现了漏洞，而是我们模拟的攻击者已经知道服务器密钥。
+
+真实攻击中，安全测试人员需要在授权范围内检查密钥强度、源码泄露、配置泄露和密钥管理问题。
+
+修复建议：
+- 使用足够长的随机密钥。
+- 不要使用用户名、密码或固定短字符串作为密钥。
+- 不要把密钥提交到 Git 仓库。
+- 定期轮换密钥。
+- 严格限制 Token 的签名算法。
+七、JWT 常见安全漏洞
+漏洞类型	原理	风险
+alg:none	错误接受无签名 Token	身份伪造
+弱密钥	HS256 密钥容易猜测	伪造 Token
+算法混淆	错误处理 HS/RS 算法	签名验证绕过
+不验证 exp	忽略过期时间	旧 Token 长期有效
+不验证 aud	接收错误受众的 Token	Token 被跨服务滥用
+Token 泄露	Token 被窃取	账号被冒用
+权限信任客户端	仅凭 Payload 判断权限	越权访问
+
+重点理解：alg:none
+JWT Header 中有一个 alg 字段。
+
+正常情况下：
+{
+  "alg": "HS256",
+  "typ": "JWT"
+}
+
+
+如果错误配置的服务器接受：
+{
+  "alg": "none",
+  "typ": "JWT"
+}
+
+
+就可能出现不验证签名的情况。
+
+注意：现代 JWT 库通常会拒绝这种不安全用法。是否存在漏洞，取决于具体实现和服务器配置，而不是只要出现 alg:none 就一定能攻击成功。
+八、实战四：OAuth2 授权机制
+JWT 和 OAuth2 经常一起出现，但它们不是同一个东西。
+- JWT：一种 Token 数据格式。
+- OAuth2：一种授权框架，定义客户端如何获得访问资源的授权。
+举个真实业务例子：
+
+你打开一个第三方网站，点击：
+使用 Google 账号登录
+
+
+这个过程可能涉及 OAuth2。
+
+
+
+
+
+
+
+
+medium.com
+
+
+OAuth2 中常见的角色：
+角色	说明
+Resource Owner	资源所有者，通常是用户
+Client	第三方应用
+Authorization Server	授权服务器
+Resource Server	资源服务器
+
+OAuth2 授权码流程
+这是 Web 应用常见的授权方式。
+
+第一步：用户点击授权登录
+浏览器 → 第三方应用
+
+
+第二步：跳转到授权服务器
+GET /authorize?
+response_type=code&
+client_id=client123&
+redirect_uri=https://app.example.com/callback&
+scope=profile&
+state=random123
+
+
+这里：
+- response_type=code：申请授权码。
+- client_id：客户端标识。
+- redirect_uri：授权完成后的回调地址。
+- scope：申请访问的权限范围。
+- state：防止授权请求被 CSRF 利用的重要参数。
+第三步：用户登录并同意授权
+
+授权服务器验证用户身份，并让用户确认授权。
+
+第四步：返回授权码
+https://app.example.com/callback?code=AUTH_CODE&state=random123
+
+
+第五步：客户端用授权码换取 Token
+POST /token HTTP/1.1
+Host: auth.example.com
+Content-Type: application/x-www-form-urlencoded
+
+
+grant_type=authorization_code&
+code=AUTH_CODE&
+redirect_uri=https://app.example.com/callback&
+client_id=client123&
+code_verifier=原始随机验证字符串
+
+
+这里展示的是使用 PKCE 的流程。
+
+第六步：授权服务器返回 Token
+{
+  "access_token": "ACCESS_TOKEN",
+  "token_type": "Bearer",
+  "expires_in": 3600,
+  "refresh_token": "REFRESH_TOKEN"
+}
+
+
+第七步：使用 Access Token 访问资源
+GET /api/profile HTTP/1.1
+Host: api.example.com
+Authorization: Bearer ACCESS_TOKEN
+
+
+服务器验证 Access Token 后，决定是否允许访问资源。
+OAuth2 中的几个重要概念
+名称	作用
+Access Token	访问资源的令牌
+Refresh Token	用于获取新的访问令牌
+Scope	限定授权范围
+Client ID	客户端身份标识
+Client Secret	机密客户端的认证凭证
+PKCE	防止授权码被截获后滥用
+
+特别注意：现在的新应用通常优先使用 Authorization Code + PKCE。不要再把 Resource Owner Password Credentials（密码模式）作为新系统的推荐方案。
+九、实战五：使用 Burp Suite 分析 JWT
+现在结合之前第20课学过的 Burp Suite。
+
+实验环境：
+设备	IP
+Kali	192.168.79.20
+Ubuntu DVWA	192.168.79.22
+
+注意：传统 DVWA 默认并没有 JWT 认证接口。本实验先用自己的 Python 程序生成和分析 JWT，不要把 DVWA 的 PHPSESSID 误认为 JWT。
+1. 在 Kali 中启动 JWT 演示服务
+安装 Flask：
+pip install Flask
+
+
+创建：
+nano jwt_server.py
+
+
+完整代码：
+from flask import Flask, request, jsonifyimport jwtimport datetimeapp = Flask(__name__)SECRET_KEY = "lab-secret-key-change-me"# 登录接口@app.route("/login", methods=["POST"])def login():    username = request.json.get("username")    password = request.json.get("password")    if username != "admin" or password != "123456":        return jsonify({"error": "用户名或密码错误"}), 401    payload = {        "sub": "10001",        "username": username,        "role": "admin",        "exp": datetime.datetime.now(            datetime.timezone.utc        ) + datetime.timedelta(minutes=30)    }    token = jwt.encode(        payload,
+
+
+
+启动服务：
+python jwt_server.py
+
+
+2. 登录获取 Token
+另开一个 Kali 终端：
+curl -i -X POST http://127.0.0.1:5000/login -H "Content-Type: application/json" -d '{"username":"admin","password":"123456"}'
+
+
+预期返回：
+{
+  "access_token": "eyJ...",
+  "token_type": "Bearer"
+}
+
+
+3. 使用 Token 获取用户信息
+将上一步获得的 Token 复制出来：
+TOKEN='这里替换为实际获取的JWT'
+
+
+访问接口：
+curl -i http://127.0.0.1:5000/profile -H "Authorization: Bearer $TOKEN"
+
+
+预期：
+{
+  "username": "admin",
+  "role": "admin"
+}
+
+
+4. 测试错误 Token
+curl -i http://127.0.0.1:5000/profile -H "Authorization: Bearer abc.def.ghi"
+
+
+预期：
+HTTP/1.1 401 UNAUTHORIZED
+
+
+{
+  "error": "Token 无效或已过期"
+}
+
+
+5. 使用 Burp Suite 拦截
+打开 Burp Suite：
+1. 进入 Proxy。
+2. 开启拦截。
+3. 通过浏览器或配置好的代理发送登录请求。
+4. 查看响应中的 access_token。
+5. 找到后续 /profile 请求。
+6. 查看 Authorization: Bearer 请求头。
+7. 发送到 Repeater。
+8. 修改 Token 中的 Payload。
+9. 观察服务器是否返回 401。
+这一步要重点观察：
+- 正常 Token 是否能访问。
+- 篡改 Payload 后是否被拒绝。
+- 过期 Token 是否被拒绝。
+- 缺失 Token 是否被拒绝。
+- 错误算法是否被拒绝。
+这个 Flask 服务运行在 Kali 本机，所以 Burp 代理也要配置为能够访问 127.0.0.1:5000。如果要从其他虚拟机访问，可以改用 Kali 的 192.168.79.20:5000。
+十、JWT 与 OAuth2 的安全防御
+JWT 防御清单
+- 固定允许的签名算法，不信任客户端任意指定的 alg。
+- 验证签名。
+- 验证 exp、nbf、iss、aud 等必要声明。
+- 使用高强度随机密钥。
+- 不在 Payload 中存储密码、银行卡等敏感信息。
+- 设置合理的过期时间。
+- 防止 Token 出现在 URL、日志和 Referer 中。
+- 使用 HTTPS。
+- 对高风险操作增加重新认证或二次验证。
+- 做好 Token 撤销、轮换和密钥管理。
+OAuth2 防御清单
+- 使用 Authorization Code + PKCE。
+- 严格验证 redirect_uri。
+- 正确校验 state。
+- 使用最小权限 Scope。
+- 不在公开客户端中存放 Client Secret。
+- Refresh Token 应安全保存，并尽可能使用轮换机制。
+- 严格限制授权码的使用次数和有效期。
+- 避免开放重定向漏洞。
+十一、本节课知识总结
+技术	核心作用
+JWT	令牌数据格式
+Header	声明算法和类型
+Payload	存放身份声明
+Signature	验证数据完整性和签发者
+HS256	对称密钥签名
+RS256	非对称密钥签名
+OAuth2	授权框架
+Access Token	访问资源
+Refresh Token	刷新访问令牌
+PKCE	保护授权码流程
+
+最重要的三个知识点：
+1. JWT 的 Payload 可以被解码，但不能在没有正确签名的情况下随意修改。
+2. JWT 认证和 OAuth2 授权不是一回事。
+3. 认证成功不代表拥有所有权限，服务端仍然必须进行访问控制。
+十二、第29课课后练习
+知识检测
+0/5 已作答
+
+1. JWT 的 Payload 默认是否加密？
+
+是，只有服务器能读取
+
+不是，通常只是 Base64URL 编码
+
+只有 HS256 才加密
+
+
+
+2. 修改 JWT 的 role=user 为 role=admin，原签名还能通过验证吗？
+
+一定可以
+
+通常不能
+
+只要重新编码就可以
+
+
+
+3. OAuth2 中 PKCE 主要保护什么？
+
+数据库密码
+
+授权码交换流程
+
+JWT 的 Payload 加密
+
+
+
+4. HS256 使用什么方式签名？
+
+对称密钥 HMAC
+
+RSA 公钥加密
+
+不需要密钥
+
+
+
+5. JWT 签名验证成功是否代表用户一定有管理员权限？
+
+是
+
+不是，还需要服务端授权检查
+
+只看 Payload 的 role
+
+
+提交答案
+下一课预告
+第30课：综合 Web 渗透测试实战
+
+将前面学过的知识串联起来：
+- 信息收集与端口扫描
+- Burp Suite 请求分析
+- SQL 注入与 SQLMap
+- XSS、CSRF、SSRF
+- 文件上传与命令注入
+- JWT 认证安全
+- 漏洞验证、风险评估与修复报告
+第30课会把前面学过的漏洞放到一个完整的 Web 安全测试流程中，而不是单独演示某一个漏洞。

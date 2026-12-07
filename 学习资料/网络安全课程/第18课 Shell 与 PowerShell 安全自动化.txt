@@ -1,0 +1,503 @@
+第18课 Shell 与 PowerShell 安全自动化
+本节课学习内容：
+- Bash Shell 自动化脚本
+- PowerShell 安全管理
+- Linux 系统安全审计
+- Windows 系统安全审计
+- 自动化检测与日志分析
+- 安全审计报告生成
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+10
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+一、课程目标
+在前面的课程中，我们已经学习了 Python 网络安全编程、网络扫描、漏洞检测等内容。
+
+本节课开始学习另一项非常重要的技能：使用系统自带的脚本语言进行安全自动化。
+
+举个例子：
+
+假设你需要检查一台 Linux 服务器：
+- 是否存在异常用户？
+- 是否开放了危险端口？
+- 是否存在异常进程？
+- SSH 是否允许 root 登录？
+- 是否存在异常计划任务？
+如果每次都手动输入几十条命令，会非常麻烦。
+
+我们可以编写一个 Bash 脚本，一键完成这些检查。
+
+Windows 服务器也一样，可以使用 PowerShell 自动完成安全审计。
+二、认识 Bash Shell
+1. 什么是 Shell？
+Shell 是用户与操作系统内核之间的命令解释程序。
+
+Linux 常见 Shell：
+Shell	说明
+Bash	最常用的 Linux Shell
+Zsh	Kali Linux 默认常用 Shell
+Sh	Unix/Linux 通用 Shell
+Fish	交互体验较好的 Shell
+
+我们目前使用的 Kali Linux 默认使用 Zsh，但完全支持 Bash 脚本。
+2. 查看当前 Shell
+在 Kali Linux 执行：
+echo $SHELL
+
+
+查看 Bash 版本：
+bash --version
+
+
+查看系统支持的 Shell：
+cat /etc/shells
+
+
+3. 第一个 Bash 脚本
+创建脚本：
+nano hello.sh
+
+
+输入：
+#!/bin/bash
+
+echo "================================"
+echo "Linux 网络安全自动化检测"
+echo "================================"
+
+echo "当前用户：$(whoami)"
+echo "当前主机：$(hostname)"
+echo "当前时间：$(date)"
+echo "当前IP地址：$(hostname -I)"
+
+
+保存退出。
+
+添加执行权限：
+chmod +x hello.sh
+
+
+执行脚本：
+./hello.sh
+
+
+也可以直接执行：
+bash hello.sh
+
+
+知识点解释：
+- #!/bin/bash：指定脚本解释器。
+- echo：输出文本。
+- $(命令)：执行命令并获取返回结果。
+- chmod +x：添加执行权限。
+- ./hello.sh：执行当前目录下的脚本。
+三、Bash 变量与条件判断
+1. 定义变量
+#!/bin/bash
+
+TARGET="192.168.79.21"
+
+echo "检测目标：$TARGET"
+
+
+注意：Shell 变量赋值的等号两边不能有空格。
+2. 条件判断
+#!/bin/bash
+
+TARGET="192.168.79.21"
+
+if ping -c 1 -W 2 "$TARGET" >/dev/null 2>&1
+then
+    echo "目标主机在线"
+else
+    echo "目标主机无法响应"
+fi
+
+
+重要知识点：
+- if：条件判断。
+- ping -c 1：发送一次 ICMP 请求。
+- -W 2：等待响应最多 2 秒。
+- >/dev/null 2>&1：隐藏标准输出和错误输出。
+- then：条件成立时执行。
+- else：条件不成立时执行。
+3. 循环语句
+#!/bin/bash
+
+for PORT in 22 80 443 3306 8080
+do
+    if timeout 2 bash -c "echo >/dev/tcp/192.168.79.21/$PORT" 2>/dev/null
+    then
+        echo "端口 $PORT 开放"
+    else
+        echo "端口 $PORT 未检测到开放"
+    fi
+done
+
+
+这个脚本可以检测指定目标的几个 TCP 端口。
+
+注意：只能对自己拥有或获得授权的靶机进行检测。
+四、Linux 系统安全审计脚本
+这是本节课的重点。
+
+我们将编写一个简单的 Linux 安全审计脚本。
+1. 创建脚本
+nano security_audit.sh
+
+
+输入以下完整代码：
+#!/bin/bash
+
+echo "======================================"
+echo "       Linux 系统安全审计报告"
+echo "======================================"
+
+echo
+echo "[1] 当前系统信息"
+uname -a
+
+echo
+echo "[2] 当前登录用户"
+who
+
+echo
+echo "[3] 系统用户信息"
+cut -d: -f1 /etc/passwd
+
+echo
+echo "[4] 当前监听端口"
+ss -tulnp
+
+echo
+echo "[5] 当前运行进程"
+ps aux --sort=-%cpu | head -n 10
+
+echo
+echo "[6] SSH 安全配置"
+if [ -f /etc/ssh/sshd_config ]; then
+    grep -Ei '^[[:space:]]*PermitRootLogin|^[[:space:]]*PasswordAuthentication' /etc/ssh/sshd_config
+fi
+
+echo
+echo "[7] 最近登录记录"
+last -n 10
+
+echo
+echo "[8] 定时任务"
+ls -la /etc/cron.d/
+
+echo
+echo "======================================"
+echo "       安全审计完成"
+echo "======================================"
+
+
+2. 执行脚本
+chmod +x security_audit.sh
+
+
+sudo ./security_audit.sh
+
+
+3. 分析检测内容
+检测项目	使用命令	检测目的
+系统信息	uname	了解系统版本
+登录用户	who	查看当前登录用户
+系统账户	passwd	检查系统账户
+监听端口	ss	发现开放服务
+运行进程	ps	发现异常进程
+SSH配置	grep	检查远程登录配置
+登录记录	last	查看历史登录
+定时任务	ls	排查异常任务
+
+注意：这是入门审计脚本，不是完整的入侵检测系统。SSH 配置可能还受到 Include 配置文件和 Match 区块影响，不能仅凭这里的 grep 结果判断最终生效配置。
+五、PowerShell 基础
+
+
+
+
+
+
+
+
+solvetic.com
+
+
+1. 什么是 PowerShell？
+PowerShell 是微软开发的命令行 Shell 和脚本语言。
+
+它主要用于：
+- Windows 系统管理
+- 用户和权限管理
+- 服务管理
+- 进程管理
+- Windows 日志审计
+- 安全自动化
+2. 打开 PowerShell
+Windows 11：
+
+右键开始菜单 → 终端 → PowerShell。
+
+查看 PowerShell 版本：
+$PSVersionTable
+
+
+查看当前用户：
+whoami
+
+
+查看计算机名称：
+hostname
+
+
+查看 IP 地址：
+ipconfig
+
+
+3. PowerShell 变量
+$Name = "Windows Security"
+
+$IP = "192.168.79.20"
+
+Write-Host "课程名称：$Name"
+
+Write-Host "Kali IP：$IP"
+
+
+PowerShell 变量使用 $ 开头。
+4. 查看系统进程
+Get-Process
+
+
+查看 CPU 占用较高的进程：
+Get-Process | Sort-Object CPU -Descending | Select-Object -First 10
+
+
+5. 查看系统服务
+Get-Service
+
+
+查看正在运行的服务：
+Get-Service | Where-Object {$_.Status -eq "Running"}
+
+
+6. 查看监听端口
+Get-NetTCPConnection -State Listen
+
+
+查看端口对应的进程：
+Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess
+
+
+六、PowerShell Windows 安全审计脚本
+我们也编写一个 Windows 安全审计脚本。
+1. 创建脚本
+在 Windows PowerShell 中执行：
+notepad security_audit.ps1
+
+
+输入：
+Write-Host "================================"
+Write-Host "      Windows 安全审计报告"
+Write-Host "================================"
+
+Write-Host "`n[1] 当前计算机信息"
+Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsArchitecture
+
+Write-Host "`n[2] 当前用户"
+whoami
+
+Write-Host "`n[3] 本地用户"
+Get-LocalUser
+
+Write-Host "`n[4] 当前运行进程"
+Get-Process | Sort-Object CPU -Descending | Select-Object -First 10
+
+Write-Host "`n[5] 正在运行的服务"
+Get-Service | Where-Object {$_.Status -eq "Running"}
+
+Write-Host "`n[6] TCP 监听端口"
+Get-NetTCPConnection -State Listen
+
+Write-Host "`n[7] 最近的系统安全日志"
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    StartTime = (Get-Date).AddDays(-1)
+} -MaxEvents 20 -ErrorAction SilentlyContinue
+
+Write-Host "`n================================"
+Write-Host "      Windows 审计完成"
+Write-Host "================================"
+
+
+2. 允许执行本地脚本
+Windows 默认可能限制脚本执行。
+
+查看执行策略：
+Get-ExecutionPolicy -List
+
+
+可以仅对当前 PowerShell 进程临时设置：
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+
+
+执行脚本：
+.\security_audit.ps1
+
+
+如果访问安全日志提示权限不足，可以使用管理员身份打开 PowerShell。
+七、Bash 与 PowerShell 对比
+功能	Bash	PowerShell
+变量	$NAME	$Name
+输出	echo	Write-Host
+条件	if	if
+循环	for	foreach
+进程	ps	Get-Process
+服务	systemctl	Get-Service
+网络	ss	Get-NetTCPConnection
+用户	id	Get-LocalUser
+管道	\|	\|
+
+两种语言都支持自动化，但 PowerShell 更强调对象管道，Bash 更常见的是文本流管道。
+八、本节课实战练习
+动手实验
+实验一：Kali Linux 安全审计
+在你的 Kali Linux（192.168.79.20）上：
+1. 创建 security_audit.sh。
+2. 执行安全审计脚本。
+3. 检查当前用户和系统账户。
+4. 检查监听端口。
+5. 检查 SSH 配置。
+6. 将审计结果保存到文件。
+保存结果可以使用：
+sudo ./security_audit.sh | tee audit_report.txt
+
+
+实验二：Windows 安全审计
+在 Windows 11 上：
+1. 查看当前用户。
+2. 查看本地用户。
+3. 查看运行进程。
+4. 查看系统服务。
+5. 查看 TCP 监听端口。
+6. 查看 Windows Security 安全日志。
+实验三：自动化端口检测
+编写 Bash 脚本，检测你的 Metasploitable 2 靶机：
+目标：192.168.79.21
+
+检测端口：
+21
+22
+23
+25
+80
+139
+445
+3306
+
+
+要求：
+- 使用循环检测。
+- 判断端口开放或关闭。
+- 将结果保存到 port_report.txt。
+九、本节课练习题
+1. Linux 中执行 Bash 脚本需要使用什么命令添加执行权限？
+
+A. chmod +x
+
+B. chown
+
+C. passwd
+
+D. useradd
+
+2. Bash 中 $() 的作用是什么？
+
+A. 定义变量
+
+B. 执行命令并获取结果
+
+C. 删除文件
+
+D. 创建用户
+
+3. PowerShell 中查看运行进程的命令是什么？
+
+A. Get-Service
+
+B. Get-User
+
+C. Get-Process
+
+D. Get-Port
+
+4. Linux 中查看 TCP 和 UDP 监听端口的常用命令是什么？
+
+A. ls
+
+B. ss -tulnp
+
+C. pwd
+
+D. whoami
+
+5. PowerShell 中查看 Windows 本地用户的命令是什么？
+
+A. Get-LocalUser
+
+B. Get-Process
+
+C. Get-NetTCPConnection
+
+D. Get-ChildItem
+十、本节课知识总结
+本节课掌握了：
+- Bash Shell 基础语法。
+- Shell 变量、条件判断和循环。
+- Bash 自动化安全审计。
+- PowerShell 基础语法。
+- Windows 用户、进程、服务和端口检查。
+- Linux 与 Windows 双平台安全审计。
+本节课最重要的实战成果：
+
+能够分别编写一个 Linux Bash 安全审计脚本和 Windows PowerShell 安全审计脚本，实现系统信息、用户、进程、服务和网络端口的自动化检查。
+
+下一课预告：
+
+第19课：Web 安全基础与常见漏洞原理
+
+SQL 注入、XSS、CSRF、文件上传漏洞、目录遍历。

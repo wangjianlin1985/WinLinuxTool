@@ -1,0 +1,681 @@
+第23课 文件上传与目录遍历漏洞
+本课知识点： 文件上传校验、路径穿越、安全存储
+一、课程目标
+学完本课，你需要掌握：
+1. 理解文件上传漏洞的形成原理。
+2. 掌握文件类型、扩展名、MIME 类型校验。
+3. 理解 WebShell 上传风险及其防御方法。
+4. 理解目录遍历（Path Traversal）漏洞。
+5. 掌握 ../ 路径穿越原理。
+6. 学会安全存储上传文件，防止恶意文件执行。
+二、文件上传漏洞是什么？
+文件上传漏洞（File Upload Vulnerability）是指 Web 应用程序在接收用户上传文件时，没有正确验证文件类型、内容或存储位置，导致攻击者上传恶意文件。
+
+举个例子：
+
+假设你有一个网站，提供头像上传功能。
+
+正常情况下，用户上传：
+avatar.jpg
+
+
+服务器将图片保存到：
+/var/www/html/uploads/avatar.jpg
+
+
+但是，如果网站只检查文件名，没有检查文件实际内容，攻击者就可能尝试上传 PHP 脚本等危险文件。
+
+如果服务器允许执行上传目录中的 PHP 文件，就可能造成远程代码执行风险。
+
+
+
+
+
+
+
+
+portswigger.net
+
+
+三、文件上传校验
+文件上传不能只检查文件扩展名。
+
+常见的校验方式：
+校验方式	说明	安全性
+扩展名校验	检查 .jpg、.png	较弱
+MIME 校验	检查请求声明的类型	较弱
+文件头校验	检查文件真实格式特征	较强
+文件内容解析	使用图片库等解析文件	较强
+安全重编码	重新生成图片文件	较强
+
+1. 扩展名校验
+
+例如：
+filename = "avatar.jpg"if filename.endswith(".jpg"):    print("允许上传")else:    print("禁止上传")
+
+
+
+问题：扩展名可以伪造，不能单独依赖它。
+
+2. MIME 类型校验
+
+HTTP 请求中可能包含：
+Content-Type: image/jpeg
+
+
+但这个值由客户端提供，攻击者可以修改，所以不能直接信任。
+
+3. 文件头校验
+
+不同文件格式通常有不同的文件签名。
+文件格式	常见文件头
+JPEG	FF D8 FF
+PNG	89 50 4E 47
+GIF	47 49 46 38
+PDF	25 50 44 46
+
+可以通过文件内容判断真实格式，而不是只相信文件名。
+四、WebShell 是什么？
+WebShell 是攻击者上传到 Web 服务器上的恶意脚本，可以通过 HTTP 请求与服务器交互。
+
+例如，PHP 网站如果错误地允许上传并执行恶意 PHP 文件，就可能导致：
+- 未授权执行系统命令
+- 读取服务器敏感文件
+- 窃取数据库信息
+- 获取服务器控制权限
+防御措施：
+- 只允许业务需要的文件格式。
+- 对上传文件进行内容检测。
+- 使用随机文件名，不直接使用用户提供的文件名。
+- 上传目录禁止执行 PHP、JSP 等脚本。
+- 上传文件存储在 Web 根目录之外。
+- 对上传文件进行访问权限控制。
+五、目录遍历漏洞（Path Traversal）
+目录遍历也叫路径穿越漏洞。
+
+它的原理是：攻击者利用特殊路径字符，尝试访问网站原本不允许访问的文件或目录。
+
+最典型的字符：
+../
+
+
+../ 表示返回上一级目录。
+
+举个例子：
+
+假设网站提供文件下载功能：
+http://192.168.79.22/download?file=report.txt
+
+
+后端代码：
+filename = request.args.get("file")filepath = "/var/www/files/" + filenamereturn send_file(filepath)
+
+
+
+正常请求：
+report.txt
+
+
+最终访问：
+/var/www/files/report.txt
+
+
+如果没有路径校验，攻击者可能构造：
+../../../../etc/passwd
+
+
+最终路径可能指向：
+/etc/passwd
+
+
+这就是目录遍历漏洞。
+
+
+
+
+
+
+
+
+fastly.com
+
+
+六、路径穿越的常见形式
+特殊字符	含义
+../	Linux 返回上一级目录
+..\	Windows 返回上一级目录
+%2e%2e%2f	URL 编码形式的 ../
+%2e%2e%5c	URL 编码形式的 ..\
+
+注意：不同 Web 框架、代理服务器和操作系统的解码处理可能不同。
+七、Python 安全路径校验
+下面学习如何防止目录遍历。
+from pathlib import PathBASE_DIR = Path("/var/www/files").resolve()def safe_file_path(filename):    target = (BASE_DIR / filename).resolve()    if not target.is_relative_to(BASE_DIR):        raise ValueError("非法文件路径")    return targettry:    path = safe_file_path("report.txt")    print("安全路径：", path)except ValueError as e:    print("访问被拒绝：", e)
+
+
+
+关键代码：
+target.is_relative_to(BASE_DIR)
+
+
+
+它用于检查最终解析后的路径是否仍然位于允许的基础目录内。
+
+这种方式比简单过滤 ../ 更可靠，但还需要结合文件权限、符号链接处理和文件访问逻辑设计。
+八、DVWA 实战：文件上传漏洞
+本节继续使用你之前搭建的 DVWA 靶场。
+
+
+
+
+
+
+
+
+
+
+DVWA
+
+Ubuntu 16.04 · Docker · 192.168.79.22
+
+本地授权实验环境
+
+
+1. 打开 DVWA
+http://192.168.79.22:8080/
+
+
+登录后：
+- 进入 DVWA Security。
+- 将安全级别设置为 Low。
+- 进入 File Upload 页面。
+2. 正常文件上传测试
+
+创建一个测试文件：
+echo "Hello DVWA" > test.txt
+
+
+尝试上传，观察服务器返回结果。
+
+3. 观察上传结果
+
+重点观察：
+- 是否限制文件扩展名？
+- 是否限制文件大小？
+- 是否检查 MIME 类型？
+- 上传成功后保存在哪里？
+- 上传文件是否可以通过浏览器访问？
+4. 安全级别对比
+
+分别测试 Low、Medium、High，观察文件上传校验策略的变化。
+
+不要在真实服务器或非授权网站上尝试上传恶意脚本。
+九、DVWA 实战：目录遍历
+目录遍历的测试思路：
+1. 找到存在文件读取或下载功能的页面。
+2. 观察请求参数是否包含文件名或路径。
+3. 在本地靶场中测试路径边界校验。
+4. 检查是否能访问允许目录之外的测试文件。
+5. 分析修复前后的响应差异。
+注意：DVWA 的 File Upload 页面主要用于文件上传实验。目录遍历可以使用专门的本地测试程序练习，不要把两种漏洞混为一谈。
+十、本课知识总结
+知识点	核心内容
+文件上传漏洞	上传文件缺少安全校验
+扩展名校验	检查文件后缀
+MIME 校验	检查请求声明的文件类型
+文件头校验	判断文件真实格式
+WebShell	可通过 Web 访问执行的恶意脚本
+目录遍历	利用路径穿越访问非授权文件
+安全存储	隔离上传目录、禁止脚本执行
+
+十一、本课练习题
+1. 以下哪个字符最常用于 Linux 目录遍历？
+- A. ./
+- B. ../
+- C. //
+- D. ~/
+2. HTTP 中的 Content-Type 是否可以被攻击者伪造？
+- A. 可以
+- B. 不可以
+3. 为什么不能只通过文件扩展名判断上传文件是否安全？
+
+4. WebShell 上传成功后，可能造成什么安全风险？
+
+5. 为什么上传目录最好放在 Web 根目录之外？
+
+6. Python 中 Path.resolve() 有什么作用？
+
+下一课预告：
+
+第24课：CSRF 跨站请求伪造漏洞
+
+学习 Cookie、Session、CSRF Token、SameSite，以及 CSRF 攻击原理与防御。
+
+
+
+
+
+我们把第23课的 DVWA 实战部分重新展开，按照之前的教学方式来：每一步都有操作命令、操作位置、预期结果、原理解释和安全分析。
+
+这次不只是让你上传一个文件，而是要真正弄明白：
+1. 网站是如何接收文件的？
+2. 攻击者如何绕过文件上传校验？
+3. 为什么有些文件能上传，有些不能？
+4. 上传成功后，文件保存在哪里？
+5. 上传的文件为什么有可能被执行？
+6. Low、Medium、High 三个安全级别究竟有什么区别？
+7. 如何通过 Burp Suite 分析上传请求？
+8. 开发人员应该如何修复漏洞？
+我们继续使用你已经搭建好的环境，不需要重新安装靶场。
+第23课（实战加强版）：DVWA 文件上传漏洞
+一、先确认我们的实验环境
+你的实验网络保持不变：
+Kali Linux
+攻击测试机
+
+192.168.79.20
+
+Ubuntu 16.04
+DVWA 靶机
+
+192.168.79.22
+
+Docker 容器：dvwa · 映射端口：8080 → 80
+
+DVWA 访问地址
+
+http://192.168.79.22:8080/
+
+我们主要在 Kali 的 Firefox 中操作，使用 Burp Suite Community Edition 分析 HTTP 上传请求。
+二、第一步：检查 DVWA 容器
+先在 Ubuntu 16.04 上执行：
+docker ps
+
+
+应该能看到类似：
+CONTAINER ID   IMAGE                  PORTS
+xxxxxxxx       vulnerables/web-dvwa   0.0.0.0:8080->80/tcp
+
+
+然后检查容器：
+docker exec -it dvwa bash
+
+
+进入容器后执行：
+ls -la /var/www/html/
+
+
+查看上传目录：
+ls -la /var/www/html/hackable/uploads/
+
+
+这个目录非常重要。
+
+DVWA 默认上传文件的存储位置通常是：
+/var/www/html/hackable/uploads/
+
+
+也就是说，用户上传的文件会被保存在 Web 网站目录里面。
+
+这就产生了一个潜在风险：
+
+如果服务器允许执行这个目录中的 PHP 文件，攻击者上传的恶意 PHP 文件就可能被服务器执行。
+
+先退出容器：
+exit
+
+
+三、第二步：登录 DVWA，进入文件上传功能
+在 Kali Firefox 中访问：
+
+http://192.168.79.22:8080/
+
+登录 DVWA。
+
+如果没有修改过默认账号，通常是：
+Username: admin
+Password: password
+
+
+进入左侧菜单：
+1. DVWA Security
+2. Security Level
+3. 选择 Low
+4. 点击 Submit
+
+
+
+
+
+
+
+
+audreybetsy.medium.com
+
+
+然后进入：
+
+File Upload
+
+你会看到一个文件选择框和 Upload 按钮。
+
+
+
+
+
+
+
+
+medium.com
+
+
+这里就是我们今天要研究的漏洞入口。
+四、第三步：制作一个正常的测试文件
+先不要急着上传 PHP 文件。
+
+我们先上传一个普通文本文件，观察整个上传过程。
+
+在 Kali 终端执行：
+echo "Hello DVWA File Upload" > test.txt
+
+
+查看文件：
+cat test.txt
+
+
+输出：
+Hello DVWA File Upload
+
+
+然后回到 DVWA 的 File Upload 页面：
+1. 点击 Choose File。
+2. 选择 test.txt。
+3. 点击 Upload。
+这里可能出现两种情况：
+- 上传成功。
+- 上传失败，提示文件类型不允许。
+这两种结果都值得分析。
+
+如果失败，说明当前 DVWA 版本的 Low 级别也可能有扩展名限制，并不代表漏洞不存在。
+五、第四步：制作一个无害的 PHP 测试文件
+现在我们测试服务器是否会执行上传的 PHP 文件。
+
+在 Kali 终端执行：
+printf '%s\n' '<?php echo "DVWA PHP TEST OK"; ?>' > upload-test.php
+
+
+查看文件：
+cat upload-test.php
+
+
+内容应该是：
+<?php echo "DVWA PHP TEST OK"; ?>
+
+
+这个 PHP 文件只会输出一段文字，不会执行系统命令，也不会修改服务器数据。
+
+现在回到 DVWA 的 File Upload 页面：
+1. 点击 Choose File。
+2. 选择 upload-test.php。
+3. 点击 Upload。
+观察返回结果。
+
+重点：这里要记录服务器到底允许还是拒绝上传 PHP 文件。
+
+如果上传成功，我们继续验证它是否能够被执行。
+
+如果上传失败，也不要直接认定没有漏洞，后面会通过 Burp 和源码分析具体的校验机制。
+六、第五步：验证上传文件是否真的能够执行
+假设 DVWA 显示上传成功。
+
+现在回到 Ubuntu，执行：
+docker exec -it dvwa bash
+
+
+查看上传目录：
+ls -lh /var/www/html/hackable/uploads/
+
+
+如果看到：
+upload-test.php
+
+
+说明文件已经保存在服务器上。
+
+接下来，在 Kali Firefox 地址栏访问：
+http://192.168.79.22:8080/hackable/uploads/upload-test.php
+
+
+观察浏览器结果。
+情况 A：PHP 被成功执行
+执行成功
+DVWA PHP TEST OK
+
+
+说明服务器不仅允许上传这个 PHP 文件，而且允许通过 Web 访问时执行它。
+
+情况 B：上传失败
+被上传校验拦截
+File not allowed
+
+
+说明当前校验规则拒绝了这个扩展名。
+
+情况 C：上传成功，但无法执行
+
+可能显示 PHP 源码、下载文件、404 或 403。
+
+这说明上传成功不等于 PHP 能够执行。需要继续检查 Web 服务器的脚本处理规则和文件访问权限。
+
+这里一定要理解一个概念：
+
+文件上传漏洞和远程代码执行不是一回事。
+
+上传漏洞只是允许用户上传了不应该上传的文件；如果上传文件还能被服务器执行，才可能进一步造成远程代码执行。
+七、第六步：使用 Burp Suite 抓取文件上传请求
+这是本课非常重要的实战内容。
+
+我们要知道浏览器上传文件时，究竟向服务器发送了什么。
+
+1. 打开 Burp Suite
+
+在 Kali 中启动 Burp Suite Community Edition。
+
+进入：
+Proxy → Intercept
+
+
+确保拦截功能开启。
+
+2. 返回 Firefox
+
+进入 DVWA 的 File Upload 页面。
+
+选择刚才的 upload-test.php，点击 Upload。
+
+此时 Burp 应该拦截到一个 HTTP POST 请求。
+
+3. 分析 HTTP 请求
+
+你会看到类似下面的请求结构：
+POST /vulnerabilities/upload/ HTTP/1.1
+Host: 192.168.79.22:8080
+Cookie: PHPSESSID=xxxxxxxx
+Content-Type: multipart/form-data; boundary=----WebKitFormBoundary123
+
+------WebKitFormBoundary123
+Content-Disposition: form-data; name="uploaded"; filename="upload-test.php"
+Content-Type: application/x-php
+
+<?php echo "DVWA PHP TEST OK"; ?>
+------WebKitFormBoundary123
+Content-Disposition: form-data; name="Upload"
+
+Upload
+------WebKitFormBoundary123--
+
+
+注意：上面是教学示意请求，实际 Boundary、Cookie 和文件 MIME 类型以你抓到的请求为准。
+
+我们重点分析三个地方：
+请求内容	作用
+filename="upload-test.php"	上传文件名
+Content-Type	客户端声明的文件类型
+<?php ... ?>	文件实际内容
+
+4. 修改文件名和 MIME 类型
+
+在 Burp 中，你可以观察这些字段是否会影响服务器的校验结果。
+
+例如，把文件名修改为：
+filename="upload-test.jpg"
+
+
+再把 MIME 修改为：
+Content-Type: image/jpeg
+
+
+然后点击 Forward，让请求继续发送。
+
+注意：仅修改文件名并不会把 PHP 文件真正转换成 JPEG 图片。
+
+这里我们是在观察服务器是否只依赖客户端提供的信息。
+
+5. 使用 Repeater 重放请求
+
+在拦截请求上右键：
+Send to Repeater
+
+
+进入：
+Repeater → Send
+
+
+你可以反复修改请求参数，观察服务器响应。
+
+重点记录：
+- HTTP 状态码。
+- 响应正文。
+- 是否显示上传成功。
+- 不同文件名和 MIME 类型的处理结果。
+
+
+
+
+
+
+
+
+medium.com
+
+
+这一步你会真正理解：浏览器上传文件，本质上就是向服务器发送一个包含文件内容的 HTTP POST 请求。
+八、第七步：比较 DVWA 的 Low、Medium、High
+现在我们要搞清楚为什么不同安全级别会有不同结果。
+
+进入：
+DVWA Security
+
+
+分别选择 Low、Medium、High。
+
+每次修改后都点击 Submit。
+
+然后回到 File Upload 页面，重复之前的正常文件和 PHP 文件测试。
+安全级别	重点研究内容
+Low	是否检查文件扩展名、大小
+Medium	是否额外检查 MIME 类型
+High	是否检查真实图片格式、文件内容
+
+不同版本的 DVWA 源码可能略有差异，所以不要只依赖这个表格判断，下面我们直接检查源码。
+
+查看 DVWA 文件上传源码
+
+在 Ubuntu 执行：
+docker exec -it dvwa bash
+
+
+然后：
+cd /var/www/html/vulnerabilities/upload/source/
+
+
+查看有哪些文件：
+ls -la
+
+
+一般会看到：
+low.php
+medium.php
+high.php
+impossible.php
+
+
+查看 Low：
+cat low.php
+
+
+查看 Medium：
+cat medium.php
+
+
+查看 High：
+cat high.php
+
+
+查看 Impossible：
+cat impossible.php
+
+
+这几个文件就是不同安全级别的上传处理逻辑。
+
+你要特别关注：
+$_FILES['uploaded']['name']
+
+
+这是上传文件名。
+$_FILES['uploaded']['type']
+
+
+这是客户端提交的 MIME 类型。
+$_FILES['uploaded']['size']
+
+
+这是上传文件大小。
+$_FILES['uploaded']['tmp_name']
+
+
+这是 PHP 临时保存文件的位置。
+move_uploaded_file()
+
+
+这是 PHP 将上传文件移动到指定目录的函数。
+
+这里有个很重要的知识：
+
+$_FILES['uploaded']['type'] 并不是服务器对文件内容进行真实性验证的结果，它通常来自客户端请求中的 Content-Type。
+
+所以，仅依赖 MIME 类型进行安全判断是不够的。
+九、第八步：学习安全文件上传的正确做法
+假设我们现在是网站开发人员，应该如何修复这个漏洞？
+
+推荐采用以下方案：
+1. 使用白名单，只允许业务需要的格式。
+2. 不信任客户端提供的文件名和 MIME 类型。
+3. 检查真实文件格式，必要时使用专业解析库。
+4. 对图片进行重新解码和编码。
+5. 使用随机文件名。
+6. 将文件存储在 Web 根目录之外。
+7. 禁止上传目录执行脚本。
+8. 限制文件大小和用户上传频率。
+9. 对上传文件进行访问权限控制。
+例如，随机文件名：
+import uuidfilename = str(uuid.uuid4()) + ".jpg"print(filename)
+
+
+
+可能生成：
+a83e8f7c-1234-4567-9876-abcdef123456.jpg
+
+
+这样就不会直接使用用户提交的文件名。
+

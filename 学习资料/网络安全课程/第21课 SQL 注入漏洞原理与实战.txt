@@ -1,0 +1,740 @@
+第21课：SQL 注入漏洞原理与实战
+网络安全与白帽黑客实战课程
+ 第21课 / Web 安全
+
+
+本节课学习 SQL Injection（SQL 注入），这是 Web 渗透测试中非常经典、非常重要的一类漏洞。
+
+我们会结合你之前搭建的 Ubuntu DVWA 靶机（192.168.79.22），使用 Kali Linux 进行实际操作。
+
+本节课主要使用：
+- Kali Linux：192.168.79.20
+- Metasploitable 2：192.168.79.21
+- Ubuntu DVWA 靶机：192.168.79.22
+- DVWA 地址：http://192.168.79.22:8080/
+
+一、什么是 SQL 注入？
+SQL Injection，简称 SQLi，中文叫 SQL 注入。
+
+简单来说：
+
+攻击者把 SQL 语句伪装成正常的用户输入，让 Web 应用程序把这些输入当成数据库命令执行。
+
+先看一个例子。
+
+假设网站有一个用户登录页面：
+
+
+
+
+
+
+
+
+
+
+用户输入：
+用户名：admin
+密码：123456
+
+
+后台 PHP 可能这样拼接 SQL：
+$sql = "SELECT * FROM users WHERE username = '$username' AND password = '$password'";
+
+
+正常情况下，数据库执行：
+SELECT * FROM users
+WHERE username = 'admin'
+AND password = '123456';
+
+
+如果程序没有正确处理用户输入，就可能出现 SQL 注入漏洞。
+1.1 SQL 注入的本质
+SQL 注入的根本原因是：
+
+程序把用户输入的数据和 SQL 命令拼接在一起，却没有正确区分数据和代码。
+
+例如，攻击者在用户名输入框中输入：
+' OR '1'='1' -- 
+
+
+原来的 SQL 语句可能变成：
+SELECT * FROM users
+WHERE username = '' OR '1'='1' -- '
+AND password = '123456';
+
+
+其中：
+SQL 内容	含义
+'	结束原来的字符串
+OR	或者
+'1'='1'	永远成立的条件
+--	SQL 注释符号（具体语法取决于数据库）
+
+因为 '1'='1' 永远成立，查询条件可能被改变。
+
+注意：这只是用于理解漏洞原理的示例，实际能否绕过登录还取决于 SQL 语法、程序逻辑和数据库配置。
+
+二、SQL 注入漏洞的分类
+SQL 注入有多种类型，本节重点学习四种。
+
+
+
+
+
+
+
+
+
+
+1. 联合查询注入（UNION Injection）
+
+利用 UNION 将攻击者构造的查询结果与原查询结果合并。
+
+
+
+
+
+
+
+
+
+
+
+
+
+2. 盲注（Blind SQL Injection）
+
+页面不直接显示数据库结果，通过页面行为差异判断查询结果。
+
+
+
+
+
+
+
+
+
+
+
+
+
+3. 报错注入（Error-based SQL Injection）
+
+利用数据库错误信息推断数据库结构或查询结果。
+
+
+
+
+
+
+
+
+
+
+
+
+
+4. 参数化查询（Parameterized Queries）
+
+防御 SQL 注入的核心技术，让 SQL 命令和用户数据分开处理。
+
+
+
+三、实战环境准备
+我们使用你之前安装的 DVWA 靶场。
+3.1 确认 DVWA 是否运行
+在 Kali Linux 中执行：
+curl -I http://192.168.79.22:8080/
+
+
+如果返回：
+HTTP/1.1 200 OK
+
+
+说明 Web 服务能够正常访问。
+
+如果不能访问，先检查 Ubuntu 靶机的 Docker 容器：
+docker ps
+
+
+3.2 打开 DVWA
+浏览器访问：
+打开 DVWA 靶场登录后进入：
+DVWA
+  └── DVWA Security
+        └── Security Level
+              └── Low
+
+
+选择 Low，点击 Submit。
+
+
+
+
+
+
+
+
+
+
+为什么先选择 Low？
+
+因为 Low 难度基本没有有效的 SQL 注入防护，适合初学者理解漏洞原理。
+
+注意：只在自己的 DVWA 靶场中进行以下测试。
+
+四、实战一：联合查询注入（UNION）
+这是本节最重要的实战内容之一。
+4.1 什么是 UNION？
+UNION 是 SQL 中的联合查询操作符。
+
+它可以把两个 SELECT 查询的结果合并。
+
+例如：
+SELECT first_name FROM users
+UNION
+SELECT last_name FROM users;
+
+
+执行效果是把两个查询结果合并到一起。
+
+UNION 有两个重要要求：
+1. 两个 SELECT 查询返回的列数必须相同。
+2. 对应位置的数据类型必须兼容。
+4.2 第一步：进入 SQL Injection
+DVWA 左侧菜单：
+Vulnerabilities
+    └── SQL Injection
+
+
+进入后可以看到一个输入框：
+
+
+
+
+
+
+
+
+
+
+输入：
+1
+
+
+点击 Submit。
+
+可能看到：
+First name: admin
+Surname: admin
+
+
+这说明网站根据你提供的 ID 查询数据库。
+4.3 第二步：判断查询列数
+在输入框中尝试：
+1' ORDER BY 1#
+
+
+然后：
+1' ORDER BY 2#
+
+
+再尝试：
+1' ORDER BY 3#
+
+
+这里的 ORDER BY 可以指定按照第几列排序。
+
+假设：
+- ORDER BY 1 正常
+- ORDER BY 2 正常
+- ORDER BY 3 报错
+说明原始查询可能只有两列。
+
+这是判断查询列数的一种常见方法。
+4.4 第三步：理解 UNION 查询
+假设原始查询结构是：
+SELECT first_name, last_name
+FROM users
+WHERE user_id = '$id';
+
+
+如果我们能够改变查询结构，就可能让数据库返回另一条 SELECT 查询的结果。
+
+例如：
+SELECT first_name, last_name
+FROM users
+WHERE user_id = '1'
+UNION
+SELECT user, password
+FROM users;
+
+
+这里 UNION 后面的查询可以返回用户表中的其他字段。
+
+在真实渗透测试中，攻击者可能利用这种方式读取本不应该公开的数据。
+
+知识点：
+- UNION：合并查询结果。
+- SELECT：查询数据。
+- FROM：指定数据表。
+- WHERE：指定查询条件。
+- ORDER BY：排序。
+
+五、实战二：盲注（Blind SQL Injection）
+5.1 什么是盲注？
+盲注与联合查询不同。
+
+联合查询可能直接把数据库查询结果显示在网页上。
+
+但是盲注通常不会直接显示查询结果。
+
+例如：
+
+网站只显示：
+User ID exists.
+
+
+或者：
+User ID does not exist.
+
+
+攻击者无法直接看到数据库数据，只能根据页面响应的不同判断条件是否成立。
+
+
+
+
+
+
+
+
+
+
+5.2 布尔盲注
+布尔盲注主要利用 TRUE 和 FALSE 的差异。
+
+例如：
+1' AND 1=1#
+
+
+这里：
+1=1
+
+
+结果为 TRUE。
+
+再看：
+1' AND 1=2#
+
+
+这里：
+1=2
+
+
+结果为 FALSE。
+
+如果网站对这两个请求的响应不同，就说明可能存在布尔盲注。
+5.3 时间盲注
+时间盲注是另一种盲注技术。
+
+它通过数据库执行条件判断，让页面响应出现明显的时间差。
+
+例如 MySQL 中有一个函数：
+SLEEP(5)
+
+
+表示让当前数据库会话等待约 5 秒。
+
+例如：
+SELECT IF(1=1, SLEEP(5), 0);
+
+
+条件成立时执行等待。
+
+如果网站的响应时间明显增加，就可能存在时间盲注风险。
+
+布尔盲注与时间盲注的区别：
+类型	判断依据
+布尔盲注	页面内容或状态变化
+时间盲注	HTTP 响应时间变化
+
+
+六、实战三：报错注入（Error-based SQL Injection）
+6.1 什么是报错注入？
+报错注入是利用数据库产生的错误信息，获取额外的数据库信息。
+
+例如，网站没有正确处理数据库异常，可能直接把错误信息显示给用户：
+SQL syntax error
+
+
+或者：
+Unknown column 'xxx' in 'field list'
+
+
+这类信息可能暴露：
+- 数据库类型。
+- SQL 查询结构。
+- 数据表字段。
+- 数据库内部错误信息。
+6.2 为什么会出现报错注入？
+假设 PHP 程序这样执行 SQL：
+$sql = "SELECT * FROM users WHERE id = '$id'";
+
+$result = mysqli_query($conn, $sql);
+
+
+如果程序直接把数据库错误输出：
+if (!$result) {
+    die(mysqli_error($conn));
+}
+
+
+就可能导致数据库错误信息泄露。
+
+
+
+
+
+
+
+
+
+
+6.3 报错信息有什么危害？
+假设攻击者看到：
+Unknown column 'username' in 'field list'
+
+
+就可以推测：
+
+数据库中可能不存在 username 这个字段，或者查询中引用字段的方式存在问题。
+
+所以：
+
+数据库错误信息不应该直接暴露给普通用户。
+
+七、实战四：参数化查询（SQL 注入防御）
+前面学习了三种攻击方式，现在学习最重要的防御方法。
+7.1 什么是参数化查询？
+参数化查询就是：
+
+SQL 命令和用户输入的数据分开传递，让用户输入不能被当作 SQL 代码执行。
+
+不安全的写法：
+$username = $_POST['username'];
+
+$sql = "SELECT * FROM users WHERE username = '$username'";
+
+$result = mysqli_query($conn, $sql);
+
+
+问题在于 SQL 语句和用户输入被直接拼接。
+7.2 安全写法：PDO 参数化查询
+PHP PDO 示例：
+<?php
+
+$pdo = new PDO(
+    "mysql:host=localhost;dbname=dvwa;charset=utf8mb4",
+    "dbuser",
+    "dbpassword"
+);
+
+$username = $_POST['username'];
+
+$sql = "SELECT * FROM users WHERE username = :username";
+
+$stmt = $pdo->prepare($sql);
+
+$stmt->execute([
+    ':username' => $username
+]);
+
+$result = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+print_r($result);
+
+?>
+
+
+注意：示例中的数据库账号密码需要替换为实际配置。
+
+关键代码：
+$stmt = $pdo->prepare($sql);
+
+
+作用：预处理 SQL 语句。
+$stmt->execute([
+    ':username' => $username
+]);
+
+
+作用：将用户输入作为参数传递，而不是拼接进 SQL 代码。
+7.3 mysqli 参数化查询
+另一种常见写法：
+<?php
+
+$conn = new mysqli(
+    "localhost",
+    "dbuser",
+    "dbpassword",
+    "dvwa"
+);
+
+$username = $_POST['username'];
+
+$stmt = $conn->prepare(
+    "SELECT * FROM users WHERE username = ?"
+);
+
+$stmt->bind_param("s", $username);
+
+$stmt->execute();
+
+$result = $stmt->get_result();
+
+while ($row = $result->fetch_assoc()) {
+    print_r($row);
+}
+
+$stmt->close();
+
+$conn->close();
+
+?>
+
+
+重点理解：
+代码	含义
+prepare()	预处理 SQL
+?	参数占位符
+bind_param()	绑定参数
+"s"	参数类型为字符串
+execute()	执行 SQL
+
+7.4 其他防御措施
+除了参数化查询，还应该：
+1. 对用户输入进行类型、长度和格式校验。
+2. 数据库账号遵循最小权限原则。
+3. 不向普通用户显示数据库详细错误。
+4. 使用安全的 ORM 框架。
+5. 对敏感操作进行日志审计。
+6. 不要把输入过滤当作参数化查询的替代品。
+
+八、SQL 注入常用工具
+在 Kali Linux 中，有一些常用的 SQL 注入测试工具。
+
+
+
+
+
+
+
+
+
+
+Burp Suite
+你上一课刚学过
+用于拦截、修改和重放 HTTP 请求，观察参数是否存在注入风险。
+
+
+
+
+
+
+
+
+
+
+
+
+
+SQLMap
+
+自动化 SQL 注入检测工具，可以识别多种 SQL 注入类型。
+
+
+
+
+
+
+
+
+
+
+
+
+
+OWASP ZAP
+
+Web 应用安全测试工具，可以辅助发现 Web 漏洞。
+
+
+
+8.1 检查 SQLMap 是否安装
+Kali 中执行：
+sqlmap --version
+
+
+如果没有安装：
+sudo apt update
+sudo apt install sqlmap -y
+
+
+查看帮助：
+sqlmap -h
+
+
+查看完整帮助：
+sqlmap -hh
+
+
+8.2 SQLMap 的基本原理
+SQLMap 可以自动完成一些工作：
+- 检测 URL 参数是否存在 SQL 注入。
+- 判断数据库类型。
+- 识别可能的注入方式。
+- 检测数据库结构暴露风险。
+它本质上是把前面学习的手动测试过程自动化。
+
+在后续课程中，我们会专门学习 SQLMap 的参数、请求文件导入、检测结果分析和安全验证。
+
+九、本节知识总结
+知识点	核心内容
+SQL Injection	用户输入改变 SQL 查询逻辑
+UNION 注入	合并两个 SELECT 查询结果
+布尔盲注	利用 TRUE/FALSE 响应差异
+时间盲注	利用数据库执行时间差异
+报错注入	利用数据库错误信息
+参数化查询	SQL 代码和用户数据分离
+SQLMap	自动化 SQL 注入检测工具
+Burp Suite	拦截、修改和分析 HTTP 请求
+
+十、本节课练习题
+先自己思考，再看答案。
+第21课课堂测验
+6/6 已作答
+
+1. SQL 注入漏洞产生的根本原因是什么？
+
+A. 数据库没有安装防火墙
+
+B. 用户输入与 SQL 命令不安全地拼接
+
+C. 网站没有使用 HTTPS
+
+D. 服务器内存不足
+
+回答正确
+
+不安全地拼接 SQL 和用户输入，可能导致数据被当成 SQL 代码执行。
+
+
+
+2. UNION 操作符主要有什么作用？
+
+A. 删除数据库
+
+B. 修改数据库密码
+
+C. 合并两个查询的结果集
+
+D. 启动数据库服务
+
+回答正确
+
+UNION 用于合并两个 SELECT 查询的结果集。
+
+
+
+3. 布尔盲注主要利用什么差异？
+
+A. TRUE 和 FALSE 的响应差异
+
+B. 服务器 CPU 温度
+
+C. 网卡 MAC 地址
+
+D. 文件大小
+
+回答正确
+
+通过条件成立与不成立时的页面响应差异推断信息。
+
+
+
+4. 时间盲注主要利用什么？
+
+A. 文件修改时间
+
+B. 数据库响应时间差异
+
+C. 系统启动时间
+
+D. DNS 缓存时间
+
+回答正确
+
+通过数据库执行延迟造成的响应时间差判断条件。
+
+
+
+5. 以下哪种方式是防御 SQL 注入的核心措施？
+
+A. 只使用 HTTPS
+
+B. 隐藏网站目录
+
+C. 参数化查询
+
+D. 修改网站端口
+
+回答正确
+
+参数化查询将 SQL 命令与用户输入的数据分离。
+
+
+
+6. PHP PDO 中 prepare() 的作用是什么？
+
+A. 删除数据表
+
+B. 预处理 SQL 语句
+
+C. 关闭数据库
+
+D. 修改用户权限
+
+回答正确
+
+prepare() 用于准备带参数占位符的 SQL 语句。
+
+
+6 / 6 分
+重新答题
+
+十一、课后实战任务
+今天不只是记住 SQL 语法，还要真正理解漏洞是怎么产生的。
+
+请完成以下任务：
+- [ ] 进入 DVWA，找到 SQL Injection 模块。
+- [ ] 使用正常的 ID 查询用户信息。
+- [ ] 理解 UNION 为什么要求列数相同。
+- [ ] 理解布尔盲注 TRUE 和 FALSE 的区别。
+- [ ] 理解时间盲注的响应时间差异。
+- [ ] 阅读 PDO 参数化查询代码。
+- [ ] 在 Kali 中检查 SQLMap 是否安装。
+本节课最重要的一句话：
+
+SQL 注入不是数据库自己出了问题，而是 Web 程序没有正确处理用户输入，导致用户可以影响数据库执行的 SQL 语句。
+
+下一课预告：
+
+第22课：XSS 跨站脚本攻击与实战
+- 反射型 XSS
+- 存储型 XSS
+- DOM 型 XSS
+- Cookie 窃取原理与防御
+- XSS 与 CSRF 的区别
+- DVWA 实战
+这节课结束后，我们就会进一步进入 Web 常见漏洞的系统性实战学习。

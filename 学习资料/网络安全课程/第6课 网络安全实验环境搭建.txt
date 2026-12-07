@@ -309,7 +309,7 @@ DVWA GitHub 官方项目DVWA 可以通过 Docker 部署，也可以部署在单�
 例如，在专门的 Ubuntu 靶机中安装 Docker 后：
 docker run -d \
   --name dvwa \
-  -p 80:80 \
+  -p 8080:80 \
   vulnerables/web-dvwa
 
 

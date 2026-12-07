@@ -1,0 +1,747 @@
+第15课：Python HTTP 请求与 API 安全测试
+网络安全实战课程
+ 第15 / 60课
+ Python 编程
+
+
+本节课正式进入 Python Web 安全测试。
+
+前面第13课学习了 Python Socket 网络通信，第14课开发了 Python 网络扫描器，掌握了 TCP 连接、端口检测、并发扫描和服务识别。
+
+从本节开始，我们把学习重点转向 Web 应用程序：
+- 如何使用 Python 访问网站？
+- 如何模拟浏览器发送 HTTP 请求？
+- Cookie 和 Session 是怎样工作的？
+- 如何使用 Python 测试 API 接口？
+- 如何发现 Web 应用中的常见安全问题？
+本节所有实验均在自己的 Kali Linux 和 Ubuntu 靶机环境中进行。
+
+一、本节课学习目标
+学完本节，你应该掌握以下内容：
+知识点	学习内容
+HTTP 基础	GET、POST、PUT、DELETE
+Requests	Python HTTP 请求库
+Headers	请求头与响应头
+Cookie	网站身份标识与状态保持
+Session	会话管理
+HTTP 状态码	200、301、403、404、500
+API 测试	JSON 请求与响应
+安全测试	越权、认证缺陷、输入验证
+自动化测试	Python API 安全测试脚本
+
+二、HTTP 协议基础回顾
+首先理解 HTTP 是什么。
+
+HTTP（HyperText Transfer Protocol），即超文本传输协议。
+
+它是浏览器、Python 程序与 Web 服务器之间进行通信的协议。
+
+例如：
+
+你在浏览器中访问：
+http://192.168.79.22/
+
+
+实际上发生了这样的通信：
+客户端（Kali Linux）
+
+浏览器 / Python Requests
+
+HTTP Request 请求
+GET / HTTP/1.1
+HTTP Response 响应
+HTTP/1.1 200 OK
+
+Web 服务器（Ubuntu 靶机）
+
+192.168.79.22:80
+
+
+HTTP 通信分为两个过程：
+1. 客户端发送 HTTP 请求（Request）。
+2. 服务器接收请求并返回 HTTP 响应（Response）。
+2.1 HTTP 常见请求方法
+方法	作用	典型场景
+GET	获取资源	查询网页、用户信息
+POST	提交数据	登录、注册
+PUT	更新资源	修改用户信息
+PATCH	部分更新	修改用户名
+DELETE	删除资源	删除用户
+
+例如：
+GET /index.html HTTP/1.1
+Host: 192.168.79.22
+
+
+表示请求服务器上的 index.html。
+
+再看 POST：
+POST /login HTTP/1.1
+Host: 192.168.79.22
+Content-Type: application/json
+
+{"username":"admin","password":"123456"}
+
+
+表示向服务器提交登录数据。
+
+注意：HTTP 方法本身不决定权限，服务器必须对每个请求进行授权检查。
+2.2 HTTP 常见状态码
+服务器处理请求后，会返回状态码。
+状态码	含义	说明
+200	OK	请求成功
+201	Created	创建成功
+301	Moved Permanently	永久重定向
+302	Found	临时重定向
+400	Bad Request	请求错误
+401	Unauthorized	未通过身份认证
+403	Forbidden	禁止访问
+404	Not Found	资源不存在
+405	Method Not Allowed	不允许该请求方法
+429	Too Many Requests	请求过于频繁
+500	Internal Server Error	服务器内部错误
+
+特别注意：
+
+401 和 403 是两个不同的概念。
+- 401：你还没有通过身份认证。
+- 403：服务器拒绝你访问这个资源。
+
+三、Python Requests 库
+Python 标准库可以实现 HTTP 请求，但是在网络安全开发中，通常使用第三方库 requests。
+
+它可以让我们非常方便地模拟浏览器发送 HTTP 请求。
+3.1 安装 Requests
+在 Kali Linux 中执行：
+sudo apt update
+
+sudo apt install python3-requests -y
+
+
+也可以使用 pip：
+python3 -m pip install requests
+
+
+验证安装：
+python3 -c "import requests; print(requests.__version__)"
+
+
+如果输出版本号，就说明安装成功。
+3.2 第一个 HTTP 请求程序
+创建文件：
+vim http_test.py
+
+
+编写：
+import requests# 目标网站url = "http://192.168.79.22"# 发送 GET 请求response = requests.get(url)# 输出响应状态码print("状态码：", response.status_code)# 输出响应头print("响应头：", response.headers)# 输出网页内容print("网页内容：")print(response.text)
+
+
+
+执行：
+python3 http_test.py
+
+
+假设服务器返回：
+状态码：200
+
+响应头：
+{
+    'Server': 'Apache/2.4.52',
+    'Content-Type': 'text/html'
+}
+
+网页内容：
+<html>
+<head>
+<title>Test</title>
+</head>
+<body>
+Hello World
+</body>
+</html>
+
+
+这里重点理解：
+
+requests.get() 就是发送 GET 请求。
+
+返回的 response 是一个 Response 对象。
+
+它包含服务器返回的各种信息。
+3.3 Response 常用属性
+属性	作用
+response.status_code	HTTP 状态码
+response.text	文本响应内容
+response.content	原始字节内容
+response.headers	响应头
+response.url	最终请求 URL
+response.cookies	响应 Cookie
+response.encoding	文本编码
+
+例如：
+import requestsurl = "http://192.168.79.22"response = requests.get(url)print(response.status_code)print(response.url)print(response.headers)print(response.text)
+
+
+
+3.4 设置请求超时时间
+网络安全扫描程序不能无限等待服务器响应。
+
+例如：
+response = requests.get(    "http://192.168.79.22",    timeout=5)
+
+
+
+timeout=5 表示设置超时限制。
+
+还可以捕获异常：
+import requeststry:    response = requests.get(        "http://192.168.79.22",        timeout=5    )    print("状态码：", response.status_code)except requests.exceptions.Timeout:    print("请求超时")except requests.exceptions.ConnectionError:    print("连接失败")
+
+
+
+这在后面开发自动化 Web 安全扫描工具时非常重要。
+
+四、HTTP Headers 请求头
+HTTP 请求头用于向服务器传递额外信息。
+
+例如：
+GET / HTTP/1.1
+Host: 192.168.79.22
+User-Agent: Mozilla/5.0
+Accept: text/html
+Connection: keep-alive
+
+
+几个重要字段：
+请求头	作用
+Host	目标主机
+User-Agent	客户端类型
+Accept	客户端接受的数据类型
+Content-Type	请求数据格式
+Authorization	身份认证信息
+Cookie	携带 Cookie
+
+4.1 使用 Requests 自定义请求头
+import requestsurl = "http://192.168.79.22"headers = {    "User-Agent": "Mozilla/5.0",    "Accept": "text/html",    "Connection": "keep-alive"}response = requests.get(    url,    headers=headers)print(response.status_code)
+
+
+
+这里的 headers 是一个 Python 字典。
+
+Requests 会将它们转换成 HTTP 请求头。
+4.2 为什么安全测试需要修改 User-Agent？
+服务器可以通过 User-Agent 判断客户端类型。
+
+例如：
+Mozilla/5.0
+
+
+通常表示浏览器类型的客户端标识。
+
+我们也可以自定义：
+headers = {    "User-Agent": "MySecurityScanner/1.0"}
+
+
+
+这样服务器就能收到我们自定义的客户端标识。
+
+在安全测试中，可以检查：
+- 网站是否根据 User-Agent 返回不同内容。
+- 是否存在不合理的客户端访问限制。
+- 是否泄露服务器软件信息。
+注意：User-Agent 可以伪造，不能作为可靠的身份认证依据。
+
+五、Cookie 工作原理
+这是本节非常重要的知识点。
+
+HTTP 协议本身是无状态协议。
+
+什么意思？
+
+假设你第一次访问网站：
+GET /login
+
+
+服务器处理完请求后，并不会天然记住你是谁。
+
+第二次访问：
+GET /user/profile
+
+
+服务器也不会天然知道这两个请求来自同一个用户。
+
+那么网站怎么记住用户的登录状态？
+
+答案就是 Cookie 和 Session。
+5.1 Cookie 是什么？
+Cookie 是服务器通过 HTTP 响应头发送给客户端的一小段数据。
+
+例如服务器返回：
+HTTP/1.1 200 OK
+
+Set-Cookie: session_id=abc123
+
+
+浏览器收到后，会保存 Cookie。
+
+下一次访问网站时：
+GET /user/profile HTTP/1.1
+
+Cookie: session_id=abc123
+
+
+浏览器就会自动携带 Cookie。
+
+服务器通过这个标识找到对应的用户会话。
+Cookie 工作流程
+1. 用户登录
+   
+   浏览器向服务器提交用户名和密码。
+2. 服务器验证身份
+   
+   验证成功后创建会话。
+3. 服务器设置 Cookie
+   
+   通过 Set-Cookie 返回会话标识。
+4. 浏览器保存 Cookie
+   
+   后续请求自动携带 Cookie。
+5. 服务器识别用户
+   
+   根据 Cookie 对应的会话识别用户身份。
+
+5.2 使用 Requests 获取 Cookie
+import requestsurl = "http://192.168.79.22"response = requests.get(url)# 查看服务器返回的 Cookieprint(response.cookies)
+
+
+
+也可以：
+for cookie in response.cookies:    print(cookie.name)    print(cookie.value)
+
+
+
+5.3 手动设置 Cookie
+import requestsurl = "http://192.168.79.22/user"cookies = {    "session_id": "abc123"}response = requests.get(    url,    cookies=cookies)print(response.status_code)
+
+
+
+这样就可以模拟客户端携带 Cookie 访问服务器。
+5.4 Cookie 安全属性
+Cookie 有几个非常重要的安全属性。
+属性	作用
+Secure	仅通过 HTTPS 发送
+HttpOnly	禁止 JavaScript 通过 document.cookie 读取
+SameSite	限制跨站请求携带 Cookie
+Expires	指定过期时间
+Max-Age	指定有效期
+
+例如：
+Set-Cookie: session_id=abc123; Secure; HttpOnly; SameSite=Lax
+
+
+其中：
+- Secure：防止通过普通 HTTP 发送 Cookie。
+- HttpOnly：降低 Cookie 被 XSS 脚本读取的风险。
+- SameSite：帮助防御 CSRF 攻击。
+注意：HttpOnly 并不能阻止浏览器自动携带 Cookie，也不能完全防止 XSS 攻击。
+
+六、Session 会话管理
+Cookie 和 Session 经常一起使用，但它们不是同一个东西。
+
+Cookie 通常保存在客户端，Session 通常保存在服务器端。
+
+例如：
+
+服务器内部保存：
+session_id: abc123
+
+用户信息：
+username: admin
+
+登录状态：
+已登录
+
+
+客户端只需要保存：
+session_id=abc123
+
+
+服务器收到这个 Cookie 后，就能找到对应的 Session。
+6.1 Requests Session 对象
+Requests 提供了一个非常方便的对象：
+requests.Session()
+
+
+
+它可以自动保存和复用 Cookie。
+
+例如：
+import requests# 创建 Sessionsession = requests.Session()# 第一次访问response1 = session.get(    "http://192.168.79.22/login")print(response1.status_code)# 第二次访问response2 = session.get(    "http://192.168.79.22/user")print(response2.status_code)
+
+
+
+这里两次请求都使用同一个 session 对象。
+
+如果第一次响应设置了 Cookie，Requests 会自动保存。
+
+第二次请求会自动携带对应 Cookie。
+
+这就是 Session 对象的主要作用。
+6.2 模拟登录
+假设靶场有一个登录接口：
+POST /api/login
+
+
+需要提交：
+{
+    "username": "admin",
+    "password": "123456"
+}
+
+
+Python 代码：
+import requestssession = requests.Session()url = "http://192.168.79.22/api/login"data = {    "username": "admin",    "password": "123456"}response = session.post(    url,    json=data,    timeout=5)print("状态码：", response.status_code)print("响应内容：", response.text)# 查看 Session 保存的 Cookieprint("Cookie：", session.cookies.get_dict())
+
+
+
+登录成功后：
+response = session.get(    "http://192.168.79.22/api/user")print(response.text)
+
+
+
+这样就可以模拟用户登录后的访问行为。
+
+七、Python 发送 POST 请求
+GET 请求主要用于获取资源。
+
+POST 请求经常用于提交表单、用户登录、数据创建等场景。
+7.1 提交普通表单
+import requestsurl = "http://192.168.79.22/login"data = {    "username": "admin",    "password": "123456"}response = requests.post(    url,    data=data)print(response.status_code)print(response.text)
+
+
+
+这里的 data=data 通常会发送表单格式数据：
+application/x-www-form-urlencoded
+
+
+实际数据类似：
+username=admin&password=123456
+
+
+7.2 提交 JSON 数据
+很多现代 Web API 使用 JSON 格式。
+
+例如：
+import requestsurl = "http://192.168.79.22/api/user"data = {    "username": "test",    "age": 20}response = requests.post(    url,    json=data)print(response.status_code)print(response.text)
+
+
+
+注意这里使用的是：
+json=data
+
+
+
+而不是：
+data=data
+
+
+
+两者的区别：
+参数	发送格式
+data=	表单数据或原始请求体
+json=	自动序列化为 JSON，并设置 JSON Content-Type
+
+7.3 解析 JSON 响应
+假设服务器返回：
+{
+    "code": 200,
+    "message": "success",
+    "data": {
+        "username": "admin",
+        "role": "administrator"
+    }
+}
+
+
+Python：
+import requestsresponse = requests.get(    "http://192.168.79.22/api/user")result = response.json()print(result["code"])print(result["message"])print(result["data"]["username"])print(result["data"]["role"])
+
+
+
+这里的：
+response.json()
+
+
+
+会将 JSON 响应转换成 Python 字典或列表等数据结构。
+
+八、API 接口安全测试
+现在开始进入本节的核心内容。
+
+API（Application Programming Interface），即应用程序编程接口。
+
+例如：
+GET    /api/users
+GET    /api/users/1
+POST   /api/users
+PUT    /api/users/1
+DELETE /api/users/1
+
+
+这些都是常见的 API 接口。
+
+我们可以通过 Python 对这些接口进行自动化安全测试。
+8.1 测试 API 是否存在
+例如：
+import requeststarget = "http://192.168.79.22"paths = [    "/api",    "/api/users",    "/api/login",    "/api/admin",    "/swagger",    "/docs"]for path in paths:    url = target + path    try:        response = requests.get(            url,            timeout=3        )        print(            url,            response.status_code        )    except requests.RequestException:
+
+
+
+这个程序会依次访问指定路径。
+
+例如输出：
+/api 200
+/api/users 401
+/api/login 200
+/api/admin 403
+/swagger 404
+/docs 200
+
+
+我们可以初步判断：
+- /api/users 可能需要身份认证。
+- /api/admin 拒绝当前访问。
+- /docs 可能存在 API 文档。
+注意：HTTP 200 不代表接口一定存在业务功能，也不代表接口安全。
+8.2 API 身份认证测试
+假设一个接口：
+GET /api/user/profile
+
+
+要求用户登录后才能访问。
+
+我们可以分别测试：
+
+测试一：不携带 Cookie
+import requestsurl = "http://192.168.79.22/api/user/profile"response = requests.get(url)print(response.status_code)print(response.text)
+
+
+
+测试二：携带 Cookie
+import requestsurl = "http://192.168.79.22/api/user/profile"cookies = {    "session_id": "abc123"}response = requests.get(    url,    cookies=cookies)print(response.status_code)print(response.text)
+
+
+
+通过比较两次响应，可以初步检查服务器是否正确实施身份认证。
+
+当然，第二次请求中的 Cookie 必须来自你自己的授权测试账号，不能随意使用其他用户的会话标识。
+8.3 API 越权漏洞测试（IDOR）
+这是非常重要的 Web 安全漏洞。
+
+IDOR（Insecure Direct Object Reference），即不安全的直接对象引用。
+
+例如：
+
+用户 A 登录后访问：
+GET /api/users/1001
+
+
+返回自己的个人信息。
+
+如果用户 A 修改 URL：
+GET /api/users/1002
+
+
+却能读取用户 B 的个人信息，就可能存在越权漏洞。
+
+示意：
+API 越权测试原理
+用户 A：已登录
+
+自己的用户 ID：1001
+
+
+正常请求
+
+GET /api/users/1001
+预期：允许访问
+
+越权测试
+
+GET /api/users/1002
+异常：如果返回其他用户的敏感信息
+
+
+Python 测试代码：
+import requestssession = requests.Session()# 使用自己的测试账号登录session.post(    "http://192.168.79.22/api/login",    json={        "username": "test_a",        "password": "test_password"    },    timeout=5)# 测试自己的用户 IDurl1 = "http://192.168.79.22/api/users/1001"# 测试另一个授权测试账号的用户 IDurl2 = "http://192.168.79.22/api/users/1002"r1 = session.get(url1, timeout=5)r2 = session.get(url2, timeout=5)print("自己的数据：", r1.status_code, r1.text)print("其他测试账号数据：", r2.status_code, r2.text)
+
+
+
+关键在于：
+
+服务器不能只检查用户是否登录，还必须检查当前用户是否有权限访问指定对象。
+
+认证（Authentication）和授权（Authorization）是两个不同的概念。
+
+九、HTTP 安全测试实战：检查安全响应头
+HTTP 响应头中有一些安全配置，可以帮助防御常见 Web 攻击。
+
+常见安全响应头：
+响应头	作用
+Content-Security-Policy	限制页面可以加载的资源
+X-Content-Type-Options	防止 MIME 类型嗅探
+X-Frame-Options	限制页面被嵌入 iframe
+Strict-Transport-Security	强制浏览器使用 HTTPS
+Referrer-Policy	控制 Referer 信息发送
+Permissions-Policy	控制浏览器功能权限
+
+9.1 使用 Python 检查安全响应头
+创建：
+vim security_headers.py
+
+
+编写：
+import requestsurl = "http://192.168.79.22"response = requests.get(    url,    timeout=5)security_headers = [    "Content-Security-Policy",    "X-Content-Type-Options",    "X-Frame-Options",    "Strict-Transport-Security",    "Referrer-Policy",    "Permissions-Policy"]print("目标网站：", url)print("HTTP 状态码：", response.status_code)print("\n安全响应头检查：")for header in security_headers:    value = response.headers.get(header)    if value:        print("[+] ", header, ":", value)
+
+
+
+执行：
+python3 security_headers.py
+
+
+可能输出：
+目标网站：http://192.168.79.22
+
+HTTP 状态码：200
+
+安全响应头检查：
+
+[+] X-Content-Type-Options: nosniff
+
+[+] X-Frame-Options: SAMEORIGIN
+
+[-] 缺少：Content-Security-Policy
+
+[-] 缺少：Strict-Transport-Security
+
+
+注意：
+- HSTS 主要适用于 HTTPS 网站。
+- 某些响应头是否需要配置，取决于网站架构和业务场景。
+- 缺少某个响应头不一定意味着存在可直接利用的漏洞。
+
+十、HTTP 常见安全漏洞
+这一部分需要建立 Web 安全漏洞知识体系。
+漏洞	原理	安全风险
+SQL 注入	用户输入被拼接进 SQL	数据泄露、数据篡改
+XSS	恶意脚本进入网页并执行	用户会话被攻击
+CSRF	利用用户浏览器的身份状态发起请求	非授权操作
+IDOR	未正确检查对象访问权限	越权读取或修改数据
+文件上传漏洞	文件类型、内容校验不充分	恶意文件上传
+SSRF	服务器替攻击者请求其他资源	内网资源暴露
+认证缺陷	登录和身份验证设计不安全	账号被冒用
+API 限流缺陷	缺少合理请求频率限制	暴力尝试、资源耗尽
+
+后续课程会专门深入学习这些漏洞的原理、检测方法和防御措施。
+
+本节先重点掌握如何使用 Python 发送请求、携带身份信息、分析响应。
+
+十一、综合实战：开发 Python HTTP 安全检测工具
+现在把前面的知识组合起来。
+
+我们开发一个简单的 HTTP 安全检测工具。
+
+功能：
+1. 检查目标网站是否可以访问。
+2. 获取 HTTP 状态码。
+3. 获取服务器信息。
+4. 检查安全响应头。
+5. 检查常见 API 路径。
+6. 输出检测结果。
+创建文件：
+vim web_security_scanner.py
+
+
+完整代码：
+import requestsfrom urllib.parse import urljoin# 目标网站target = "http://192.168.79.22"# 常见 API 路径api_paths = [    "/api",    "/api/login",    "/api/users",    "/api/admin",    "/swagger",    "/docs"]# 安全响应头security_headers = [    "Content-Security-Policy",    "X-Content-Type-Options",    "X-Frame-Options",    "Strict-Transport-Security",    "Referrer-Policy"]# 创建 Sessionsession = requests.Session()
+
+
+
+执行：
+python3 web_security_scanner.py
+
+
+这就是一个基础的 Web HTTP 安全检测工具。
+
+它还不是真正意义上的漏洞扫描器，但已经具备了自动化 Web 信息收集和基础安全检查能力。
+
+十二、本节知识总结
+今天学习了 Python HTTP 请求和 API 安全测试。
+
+需要重点掌握：
+知识点	核心内容
+HTTP	Request、Response
+GET	获取服务器资源
+POST	提交数据
+Requests	Python HTTP 请求库
+Headers	HTTP 请求头和响应头
+Cookie	客户端保存的数据
+Session	会话管理
+JSON	API 常用数据格式
+API	应用程序接口
+IDOR	不安全的直接对象引用
+安全响应头	Web 安全防护配置
+
+尤其需要理解：
+1. Cookie 和 Session 有什么区别？
+2. GET 和 POST 有什么区别？
+3. requests.get() 和 requests.post() 怎么使用？
+4. data= 和 json= 有什么区别？
+5. 如何使用 Session 模拟登录？
+6. 如何检查 API 身份认证？
+7. 什么是 IDOR 越权漏洞？
+
+十三、本节实验作业
+建议在 Kali Linux 中完成以下实验。
+第15课实验完成情况
+0/10 已完成
+
+
+
+[ ] 安装 Python Requests 库，并查看版本号。
+[ ] 使用 requests.get() 访问 Ubuntu 靶机。
+[ ] 打印 HTTP 状态码、响应头和网页内容。
+[ ] 自定义 User-Agent 请求头。
+[ ] 获取服务器返回的 Cookie。
+[ ] 使用 requests.Session() 保存并复用 Cookie。
+[ ] 分别使用 data= 和 json= 发送 POST 请求。
+[ ] 编写程序检查网站的安全响应头。
+[ ] 编写程序检测 /api、/api/login、/api/users 等路径。
+[ ] 使用两个自己的测试账号验证 IDOR 越权防护。
+重置实验进度
+
+十四、下一课预告
+下一课
+第16课 / 60课
+
+Python Web 漏洞检测与自动化测试
+
+
+
+
+
+
+
+
+redcellsecurity.org
+
+
+下一课重点内容：
+- Python HTML 页面解析与链接提取
+- BeautifulSoup 页面分析
+- Web 目录与敏感文件检测
+- SQL 注入漏洞原理与检测
+- XSS 跨站脚本漏洞原理与检测
+- 自动化 Web 漏洞检测脚本
+实战目标： 开发一个 Python Web 漏洞检测工具，能够自动收集页面信息、检测常见风险并输出报告。
+
+课程安排说明： Kali Linux 中的专业安全工具不会只停留在第7课的简单介绍。后续会逐步深入学习 Burp Suite、Gobuster、Nikto、SQLmap、Hydra、Metasploit 等工具，并结合 Python 编程进行自动化安全测试。

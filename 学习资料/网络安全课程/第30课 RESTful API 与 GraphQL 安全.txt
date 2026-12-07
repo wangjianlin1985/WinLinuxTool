@@ -1,0 +1,492 @@
+第30课 RESTful API 与 GraphQL 安全
+学习目标：
+- 理解 RESTful API 和 GraphQL 的工作原理。
+- 掌握 API 身份认证、权限控制和参数验证。
+- 学会测试越权访问、批量查询、参数篡改等漏洞。
+- 使用 Kali、Python、Burp Suite 和 curl 进行 API 安全测试。
+- 掌握 API 安全加固方法。
+一、RESTful API 是什么？
+RESTful API 是目前 Web 应用非常常见的一种接口设计方式。
+
+例如，你开发了一个学生管理系统，前端需要获取学生信息。
+
+传统网页可能是：
+GET /student.php?id=1001
+
+
+RESTful API 通常设计为：
+GET /api/students/1001
+
+
+RESTful API 使用 HTTP 方法表示操作类型：
+HTTP 方法	操作	示例
+GET	查询	获取学生信息
+POST	新增	创建学生
+PUT	完整更新	修改学生全部信息
+PATCH	部分更新	修改学生姓名
+DELETE	删除	删除学生
+
+例如：
+GET /api/students/1001
+
+
+获取 ID 为 1001 的学生。
+POST /api/students
+Content-Type: application/json
+
+{
+  "name": "张三",
+  "age": 20
+}
+
+
+新增学生。
+
+注意：RESTful 只是接口设计风格，不是安全机制。 即使使用 HTTPS，也不代表接口没有越权、注入和参数篡改漏洞。
+二、API 常见安全漏洞
+这一部分是本课重点。
+1. IDOR：不安全的直接对象引用（越权访问）
+假设某个购物网站有一个订单查询接口：
+GET /api/orders/1001
+Authorization: Bearer 用户A的Token
+
+
+用户 A 登录后，可以查询自己的订单：
+{
+  "order_id": 1001,
+  "username": "userA",
+  "product": "笔记本电脑",
+  "price": 5999
+}
+
+
+但是，如果用户 A 修改 URL：
+GET /api/orders/1002
+Authorization: Bearer 用户A的Token
+
+
+服务器竟然返回用户 B 的订单：
+{
+  "order_id": 1002,
+  "username": "userB",
+  "product": "手机",
+  "price": 3999
+}
+
+
+严重漏洞
+ 这就是典型的 IDOR（不安全的直接对象引用），也属于对象级授权缺失（BOLA）。
+
+漏洞原因：
+
+后端只检查用户是否登录，却没有检查订单是否属于当前用户。
+
+错误代码示例：
+@app.get("/api/orders/<int:order_id>")def get_order(order_id):    order = Order.query.get(order_id)    return {        "order_id": order.id,        "username": order.username,        "price": order.price    }
+
+
+
+这个代码只根据订单 ID 查询，没有校验订单归属。
+
+安全代码：
+@app.get("/api/orders/<int:order_id>")@login_requireddef get_order(order_id):    order = Order.query.filter_by(        id=order_id,        user_id=current_user.id    ).first()    if order is None:        return {"error": "订单不存在或无权访问"}, 404    return {        "order_id": order.id,        "price": order.price    }
+
+
+
+核心区别：
+- 错误：只根据订单 ID 查询。
+- 正确：同时根据订单 ID 和当前登录用户 ID 查询。
+2. BFLA：功能级授权缺失
+假设普通用户可以访问：
+GET /api/users/profile
+
+
+管理员可以访问：
+GET /api/admin/users
+
+
+但普通用户直接访问：
+GET /api/admin/users
+
+
+如果服务器仍然返回全部用户信息，就存在功能级授权漏洞。
+
+这与上一种漏洞的区别：
+漏洞	问题
+BOLA / IDOR	用户访问了不属于自己的数据
+BFLA	用户执行了自己无权使用的功能
+
+防御时不能只依赖前端隐藏管理员按钮，必须在后端检查角色和权限。
+3. Mass Assignment：批量赋值漏洞
+假设用户修改自己的个人资料：
+PATCH /api/profile
+Content-Type: application/json
+
+{
+  "username": "zhangsan",
+  "email": "test@example.com"
+}
+
+
+正常情况下用户只能修改用户名和邮箱。
+
+但是，如果后端直接把客户端提交的所有字段写入数据库：
+for key, value in request.json.items():    setattr(user, key, value)
+
+
+
+用户可能提交额外字段：
+{
+  "username": "zhangsan",
+  "email": "test@example.com",
+  "is_admin": true
+}
+
+
+如果服务器允许修改 is_admin，普通用户就可能获得管理员权限。
+
+安全修复：
+allowed_fields = {"username", "email"}for key, value in request.json.items():    if key in allowed_fields:        setattr(user, key, value)
+
+
+
+原则：客户端提交什么字段，不代表服务器就应该接受什么字段。
+4. 参数验证漏洞
+例如：
+GET /api/products?page=-1&limit=999999
+
+
+如果服务器没有验证参数，可能造成数据库异常、资源消耗甚至拒绝服务。
+
+应该限制：
+- page 必须是大于等于 1 的整数。
+- limit 必须处于允许范围，例如 1～100。
+- 字符串长度不能无限制。
+- 枚举类型必须检查允许值。
+- SQL 查询必须使用参数化查询。
+三、使用 Kali 实战测试 RESTful API
+我们使用 Python Flask 创建一个本地 API 靶场，模拟真实业务中的订单接口。
+
+实验环境：
+设备	IP
+Kali	192.168.79.20
+Ubuntu 靶机	192.168.79.22
+API 端口	5000
+
+本实验只在自己的授权靶场中操作。
+1. 安装 Flask
+在 Kali 中：
+source ~/python-security/venv/bin/activate
+pip install flask
+
+
+2. 创建 API 靶场
+mkdir -p ~/api-security-lab
+cd ~/api-security-lab
+nano app.py
+
+
+写入以下完整代码：
+    return users.get(token)        }), 401    # 故意留下越权漏洞    order = orders.get(order_id)    if not order:        return jsonify({            "error": "Not Found"        }), 404    return jsonify(order)@app.route("/api/profile", methods=["PATCH"])def update_profile():    user = get_current_user()    if not user:        return jsonify({            "error": "Unauthorized"        }), 401    data = request.get_json(silent=True) or {}    # 故意留下批量赋值漏洞    user.update(data)    return jsonify(user)@app.route("/api/admin/users")def admin_users():    user = get_current_user()    if not user:        return jsonify({            "error": "Unauthorized"        }), 401    # 故意没有检查管理员角色    return jsonify(list(users.values()))if __name__ == "__main__":    app.run(        host="0.0.0.0",        port=5000,        debug=False    )
+
+
+
+这个靶场故意包含三个漏洞：
+1. 订单 IDOR 越权。
+2. 用户资料批量赋值。
+3. 管理员接口功能级越权。
+3. 启动服务
+python app.py
+
+
+启动成功预期
+* Running on http://127.0.0.1:5000
+* Running on http://192.168.79.20:5000
+
+
+注意：这个版本服务运行在 Kali，因此实验请求也从 Kali 发起。如果你想让 Ubuntu 靶机运行它，可以将代码复制到 Ubuntu 并在 Ubuntu 上启动。
+4. 测试用户 A 查询自己的订单
+新开一个 Kali 终端：
+curl -i \
+-H "Authorization: Bearer token-user-a" \
+http://127.0.0.1:5000/api/orders/1001
+
+
+预期：
+{
+  "id": 1001,
+  "user_id": 1,
+  "product": "笔记本电脑",
+  "price": 5999
+}
+
+
+5. 测试 IDOR 越权
+现在不改变 Token，只修改订单 ID：
+curl -i \
+-H "Authorization: Bearer token-user-a" \
+http://127.0.0.1:5000/api/orders/1002
+
+
+预期：
+{
+  "id": 1002,
+  "user_id": 2,
+  "product": "手机",
+  "price": 3999
+}
+
+
+看到了吗？
+
+用户 A 使用自己的 Token，成功读取了用户 B 的订单。
+
+这就是真正的越权访问，而不是简单地修改 URL。
+6. 测试批量赋值漏洞
+用户 A 原本是普通用户：
+curl -s \
+-H "Authorization: Bearer token-user-a" \
+http://127.0.0.1:5000/api/admin/users
+
+
+现在尝试修改自己的角色：
+curl -i -X PATCH \
+-H "Authorization: Bearer token-user-a" \
+-H "Content-Type: application/json" \
+-d '{"role":"admin"}' \
+http://127.0.0.1:5000/api/profile
+
+
+预期响应中：
+{
+  "id": 1,
+  "username": "userA",
+  "role": "admin"
+}
+
+
+再访问管理员接口：
+curl -i \
+-H "Authorization: Bearer token-user-a" \
+http://127.0.0.1:5000/api/admin/users
+
+
+如果返回全部用户，说明又成功利用了功能级授权缺失。
+
+这里是两个漏洞组合：批量赋值让用户修改角色，管理员接口又没有检查角色。
+7. 修复漏洞并重新验证
+订单接口应该增加用户归属检查：
+order = orders.get(order_id)if not order or order["user_id"] != user["id"]:    return jsonify({        "error": "Forbidden"    }), 403return jsonify(order)
+
+
+
+个人资料只允许修改指定字段：
+allowed_fields = {"username"}for key in allowed_fields:    if key in data:        user[key] = data[key]
+
+
+
+管理员接口增加角色验证：
+if user["role"] != "admin":    return jsonify({        "error": "Forbidden"    }), 403
+
+
+
+修复后重新测试：
+- 用户 A 查询订单 1001：允许。
+- 用户 A 查询订单 1002：403。
+- 用户 A 修改 role：不能修改。
+- 用户 A 访问管理员接口：403。
+这才是完整的漏洞验证与修复闭环。
+四、GraphQL 是什么？
+RESTful API 通常是一个接口对应一种资源操作。
+
+GraphQL 则不同，它允许客户端通过一个统一的查询入口，指定自己需要哪些字段。
+RESTful API
+GET /api/users/1
+GET /api/users/1/orders
+GET /api/users/1/profile
+
+
+多个接口分别获取数据。
+
+GraphQL
+POST /graphql
+Content-Type: application/json
+
+
+{
+  "query": "{ user(id: 1) { name email } }"
+}
+
+
+一个入口，可以指定需要的字段。
+
+
+假设 GraphQL 服务允许查询：
+query {
+  user(id: 1) {
+    name
+    email
+    orders {
+      id
+      price
+    }
+  }
+}
+
+
+客户端可以一次查询用户资料和订单信息。
+
+GraphQL 的优点是灵活，减少不必要的数据传输，但也引入了一些新的安全问题。
+五、GraphQL 常见安全漏洞
+1. 越权查询
+假设服务端允许：
+query {
+  user(id: 2) {
+    name
+    email
+    orders {
+      id
+      price
+    }
+  }
+}
+
+
+如果当前用户只能查询自己的信息，但服务器没有校验 user(id: 2) 是否属于当前用户，就会出现与 RESTful 类似的 BOLA 漏洞。
+
+重点：GraphQL 不能因为只有一个入口就绕过权限验证。
+
+每一个对象、字段和关联关系都需要正确授权。
+2. Introspection 信息泄露
+GraphQL 支持查询自身 Schema：
+{
+  __schema {
+    types {
+      name
+    }
+  }
+}
+
+
+如果服务允许，可能暴露：
+- 系统有哪些数据类型。
+- 有哪些查询接口。
+- 有哪些字段。
+- 有哪些变更操作。
+安全测试时可以检查：
+curl -X POST \
+-H "Content-Type: application/json" \
+-d '{"query":"{ __schema { types { name } } }"}' \
+http://127.0.0.1:5000/graphql
+
+
+注意：上面的命令需要在实际部署了 GraphQL 的服务上执行，我们当前 Flask 靶场并没有实现 /graphql。
+
+生产环境应根据业务需要限制或关闭不必要的 Schema 自省能力，但关闭自省不能代替权限控制。
+3. 深度查询攻击
+GraphQL 允许嵌套查询：
+query {
+  user(id: 1) {
+    orders {
+      products {
+        reviews {
+          user {
+            orders {
+              products {
+                name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+
+如果服务器不限制查询深度、复杂度和执行时间，攻击者可能构造非常复杂的请求，消耗大量 CPU、内存和数据库资源。
+
+防御措施：
+- 限制查询深度。
+- 限制查询复杂度。
+- 限制请求大小。
+- 设置执行超时。
+- 对高成本字段实施限流。
+六、使用 Burp Suite 测试 API
+这部分把前面学过的 Burp Suite 与本课结合起来。
+
+以订单接口为例：
+GET /api/orders/1001 HTTP/1.1
+Host: 127.0.0.1:5000
+Authorization: Bearer token-user-a
+
+
+在 Burp Repeater 中重点修改：
+测试项	修改内容	检查目标
+Token	A 改为 B	身份验证是否生效
+订单 ID	1001 改为 1002	是否存在 IDOR
+HTTP 方法	GET 改为 DELETE	是否存在方法越权
+JSON 字段	添加 role	是否存在批量赋值
+参数类型	字符串改成数组	参数校验是否完善
+缺少 Token	删除 Authorization	是否正确返回 401
+
+不要只看 HTTP 200，还要分析响应正文、数据归属和服务器实际执行的操作。
+七、API 安全检查清单
+安全项目	检查重点
+身份认证	Token 是否有效、是否过期
+对象授权	能否读取别人的数据
+功能授权	普通用户能否访问管理员功能
+参数验证	类型、长度、范围是否合法
+批量赋值	能否修改敏感字段
+限流	能否无限请求
+数据泄露	是否返回密码、密钥等敏感字段
+GraphQL	深度、复杂度、自省是否合理
+HTTPS	是否保护传输过程
+日志审计	是否记录异常访问行为
+
+八、本课实战练习
+实验完成进度
+0/7
+
+
+
+[ ] 成功启动 Flask API 靶场
+
+确认 5000 端口能够正常访问
+
+[ ] 使用用户 A 查询自己的订单
+
+订单 1001 返回正常数据
+
+[ ] 修改订单 ID 测试 IDOR
+
+观察是否能读取用户 B 的订单
+
+[ ] 测试 Mass Assignment
+
+尝试提交 role 字段
+
+[ ] 测试管理员接口越权
+
+检查普通用户是否能读取全部用户
+
+[ ] 修改代码修复三个漏洞
+
+重新测试，确认未授权操作被拒绝
+
+[ ] 使用 Burp Repeater 重复测试
+
+分析请求头、Token、参数和响应状态码
+
+
+九、第30课知识总结
+这一课最重要的不是记住多少 API 请求格式，而是理解：
+1. 用户登录成功，不代表用户有权访问所有数据。
+2. URL 中的 ID、JSON 中的字段都可能被客户端修改。
+3. 后端必须对每个对象和功能执行权限检查。
+4. GraphQL 也存在越权、信息泄露和拒绝服务风险。
+5. 安全测试必须包括漏洞复现、代码修复和重新验证。
+至此，网络安全基础课程第30课完成。
+
+ Share
+下一阶段建议进入专项工具与综合渗透实战：SQLMap 自动化 SQL 注入、Nmap 深度扫描、Burp Suite 高级用法、Metasploit 漏洞验证，以及 Web 综合渗透测试。尤其是之前提到的 SQLMap，我们可以安排完整的专项课程。

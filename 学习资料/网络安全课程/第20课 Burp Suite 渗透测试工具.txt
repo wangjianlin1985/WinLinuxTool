@@ -1,0 +1,796 @@
+第20课：Burp Suite 渗透测试工具
+网络安全与白帽黑客实战课程
+ 第20 / 60课
+
+
+本节课我们正式进入 Web 渗透测试工具实战。
+
+前面第19课学习了 HTTP 请求、响应、Cookie、Session、XSS、CSRF、HSTS 等 Web 安全知识。
+
+这一课我们学习一个非常重要的工具：Burp Suite。
+
+Burp Suite 是 Web 渗透测试工程师最常用的工具之一。以后学习 SQL 注入、XSS、身份认证漏洞、越权漏洞、文件上传漏洞等，都会频繁使用它。
+
+一、Burp Suite 是什么？
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+8
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Burp Suite 是 PortSwigger 公司开发的一款 Web 应用程序安全测试平台。
+
+它可以拦截浏览器与 Web 服务器之间的 HTTP/HTTPS 通信，让我们能够查看、修改、重放和分析 HTTP 请求。
+
+举个例子：
+
+正常情况下：
+浏览器
+   |
+   | HTTP 请求
+   v
+Web 服务器
+   |
+   | HTTP 响应
+   v
+浏览器显示网页
+
+
+使用 Burp Suite 后：
+浏览器
+   |
+   | HTTP 请求
+   v
+Burp Suite
+   |
+   | 转发请求
+   v
+Web 服务器
+   |
+   | HTTP 响应
+   v
+Burp Suite
+   |
+   | 返回响应
+   v
+浏览器显示网页
+
+
+Burp Suite 就像一个中间人，可以观察浏览器和服务器之间的通信。
+
+我们可以：
+1. 查看浏览器发送的 HTTP 请求。
+2. 修改请求参数。
+3. 修改 Cookie。
+4. 修改请求头。
+5. 重放 HTTP 请求。
+6. 分析服务器返回的数据。
+7. 测试 Web 应用程序是否存在安全漏洞。
+二、Burp Suite 的主要模块
+
+
+
+
+
+
+
+
+appsecsanta.com
+
+
+Burp Suite 有很多功能模块，本节重点学习四个。
+模块	主要用途
+Proxy	拦截和修改 HTTP 请求
+Repeater	重放 HTTP 请求
+Intruder	自动化请求和参数测试
+HTTP history	查看历史 HTTP 通信记录
+
+另外还有 Decoder、Comparer、Sequencer 等工具，后续课程再深入学习。
+1. Proxy（代理模块）
+
+
+
+
+
+
+
+
+cybrary.it
+
+
+Proxy 是 Burp Suite 最核心的功能之一。
+
+它可以拦截浏览器发送的 HTTP 请求。
+
+例如：
+
+浏览器访问：
+GET /login.php?username=admin HTTP/1.1
+Host: 192.168.79.22:8080
+User-Agent: Mozilla/5.0
+
+
+Burp Suite 可以拦截这个请求，让我们看到完整内容。
+
+甚至可以修改：
+GET /login.php?username=test HTTP/1.1
+Host: 192.168.79.22:8080
+User-Agent: Mozilla/5.0
+
+
+把原来的 admin 修改成 test，然后再转发给服务器。
+
+Proxy 的核心作用：拦截、查看、修改、转发。
+2. Repeater（重放模块）
+
+
+
+
+
+
+
+
+cnblogs.com
+
+
+Repeater 用来重复发送 HTTP 请求。
+
+例如，我们发送：
+GET /?id=1 HTTP/1.1
+Host: 192.168.79.22:8080
+
+
+服务器返回：
+HTTP/1.1 200 OK
+Content-Type: text/html
+
+
+然后我们可以修改为：
+GET /?id=2 HTTP/1.1
+Host: 192.168.79.22:8080
+
+
+再次发送，观察服务器返回的数据有什么变化。
+
+再修改为：
+GET /?id=3 HTTP/1.1
+Host: 192.168.79.22:8080
+
+
+通过多次请求，我们可以分析：
+- 参数是否有效？
+- 修改参数后返回内容是否变化？
+- 是否存在未授权访问？
+- 是否存在越权访问？
+- 输入是否存在异常处理问题？
+Repeater 的核心作用：修改请求、重复发送、比较响应。
+
+注意：Repeater 不会自动帮你发现漏洞，它主要用于手动验证。
+3. Intruder（自动化测试模块）
+
+
+
+
+
+
+
+
+portswigger.net
+
+
+Intruder 用来自动化发送大量 HTTP 请求。
+
+例如，网站有一个搜索接口：
+GET /search.php?id=1 HTTP/1.1
+Host: 192.168.79.22:8080
+
+
+我们想测试不同的 ID：
+1
+2
+3
+4
+5
+
+
+如果手动使用 Repeater，需要发送五次请求。
+
+使用 Intruder 可以自动替换参数并发送请求。
+
+常见用途：
+- 参数枚举
+- 输入验证测试
+- 授权边界测试
+- 测试不同请求参数的响应差异
+Intruder 主要涉及四个概念：
+概念	含义
+Positions	设置需要替换的位置
+Payloads	设置测试数据
+Attack type	设置攻击模式
+Results	查看测试结果
+
+这里的攻击模式是工具功能名称，实际练习只针对自己的靶场。
+4. HTTP History（HTTP 历史记录）
+
+
+
+
+
+
+
+
+portswigger.net
+
+
+HTTP History 可以记录浏览器经过 Burp Suite 的 HTTP 请求和响应。
+
+例如：
+请求	状态码	说明
+GET /	200	访问首页
+GET /login.php	200	登录页面
+POST /login.php	302	提交登录
+GET /dashboard.php	200	访问控制台
+
+通过历史记录，可以快速找到我们感兴趣的请求。
+
+三、Kali Linux 安装 Burp Suite
+Kali Linux 通常已经预装 Burp Suite Community Edition。
+
+先查看是否安装：
+which burpsuite
+
+
+查看版本：
+burpsuite --version
+
+
+如果没有安装，可以执行：
+sudo apt update
+sudo apt install burpsuite -y
+
+
+启动：
+burpsuite
+
+
+首次启动时：
+1. 选择 Temporary project。
+2. 点击 Next。
+3. 选择 Use Burp defaults。
+4. 点击 Start Burp。
+
+
+
+
+
+
+
+
+leantest.io
+
+
+注意：
+- Community Edition：免费版，足够我们学习本节课。
+- Professional：付费版，具有更多自动化扫描等功能。
+四、配置浏览器代理
+这是本节课非常重要的操作。
+
+我们要让 Kali 浏览器访问靶机时，经过 Burp Suite。
+1. 查看 Burp Suite 代理监听地址
+打开：
+Proxy → Proxy settings → Proxy listeners
+
+
+默认监听：
+127.0.0.1:8080
+
+
+意思是：
+- 127.0.0.1：本机地址。
+- 8080：代理监听端口。
+
+
+
+
+
+
+
+
+harisweitani.medium.com
+
+
+2. 配置 Firefox 浏览器
+打开 Kali Firefox：
+
+进入：
+设置 → 常规 → 网络设置 → 设置
+
+
+选择：
+手动代理配置
+
+
+填写：
+项目	内容
+HTTP 代理	127.0.0.1
+端口	8080
+HTTPS 代理	127.0.0.1
+端口	8080
+
+勾选：
+也将此代理用于 HTTPS
+
+
+保存设置。
+
+
+
+
+
+
+
+
+samsclass.info
+
+
+现在浏览器的 HTTP 请求就会经过 Burp Suite。
+
+注意：Firefox 和 Burp Suite 都运行在 Kali 上，因此这里使用 127.0.0.1，不是靶机 IP。
+五、实战一：使用 Proxy 拦截 HTTP 请求
+我们使用你之前搭建的实验环境：
+本节实验环境
+
+
+
+
+
+
+
+
+
+
+Kali Linux
+
+192.168.79.20
+运行 Burp Suite 和 Firefox
+
+
+
+
+
+
+
+
+
+
+
+
+Ubuntu 16.04 靶机
+
+192.168.79.22
+Docker DVWA Web 靶场
+
+
+DVWA 访问地址
+
+http://192.168.79.22:8080/
+
+1. 打开 Proxy 拦截
+在 Burp Suite 中进入：
+Proxy → Intercept
+
+
+确认按钮显示：
+Intercept is on
+
+
+这表示开启拦截。
+2. 访问 DVWA
+在 Kali Firefox 地址栏输入：
+http://192.168.79.22:8080/
+
+
+此时浏览器可能一直加载，这是正常现象。
+
+因为 Burp Suite 已经拦截了请求。
+
+你会看到类似：
+GET / HTTP/1.1
+Host: 192.168.79.22:8080
+User-Agent: Mozilla/5.0
+Accept: text/html
+
+
+3. 查看请求内容
+我们重点认识几个字段：
+字段	含义
+GET	HTTP 请求方法
+/	请求资源路径
+HTTP/1.1	HTTP 协议版本
+Host	目标服务器
+User-Agent	浏览器信息
+Accept	浏览器能够接收的数据类型
+
+4. 修改请求
+例如找到：
+GET / HTTP/1.1
+
+
+修改为：
+GET /?test=123 HTTP/1.1
+
+
+点击：
+Forward
+
+
+Forward 的意思是继续转发请求。
+
+如果想让浏览器继续正常访问，就需要继续转发后续被拦截的请求。
+
+全部完成后点击：
+Intercept is on
+
+
+关闭拦截。
+实战知识点
+Forward：转发当前拦截的请求。
+
+Drop：丢弃当前请求，不再转发给服务器。
+
+Intercept is on：开启拦截。
+
+Intercept is off：关闭拦截。
+
+六、实战二：使用 Repeater 修改 HTTP 参数
+接下来我们学习一个非常重要的技能。
+
+不需要每次都打开浏览器重新访问网站，我们可以直接重放 HTTP 请求。
+1. 获取请求
+在 Burp Suite 中：
+Proxy → HTTP history
+
+
+找到刚才访问 DVWA 的请求。
+
+右键选择：
+Send to Repeater
+
+
+2. 进入 Repeater
+点击：
+Repeater
+
+
+可以看到左右两个区域：
+
+
+
+
+
+
+
+
+portswigger.net
+
+
+左边：Request（请求）。
+
+右边：Response（响应）。
+3. 修改请求
+例如：
+GET /?test=123 HTTP/1.1
+Host: 192.168.79.22:8080
+
+
+点击：
+Send
+
+
+观察右侧响应。
+
+再修改为：
+GET /?test=456 HTTP/1.1
+Host: 192.168.79.22:8080
+
+
+再次点击 Send。
+
+比较两次响应：
+- HTTP 状态码有没有变化？
+- 响应长度有没有变化？
+- 返回内容有没有变化？
+这就是 HTTP 请求重放。
+4. 理解请求与响应
+例如：
+
+请求：
+GET / HTTP/1.1
+Host: 192.168.79.22:8080
+
+
+响应：
+HTTP/1.1 200 OK
+Content-Type: text/html
+Content-Length: 1024
+
+
+其中：
+- 200：请求成功。
+- Content-Type：响应内容类型。
+- Content-Length：响应主体长度。
+注意：这里的响应长度只是示例，不代表你的 DVWA 实际返回值。
+
+七、实战三：使用 Intruder 自动化测试
+这一节先学习基本操作。
+
+我们使用 DVWA 的普通 HTTP 参数，不进行密码爆破。
+1. 准备请求
+在 Repeater 中准备：
+GET /?id=1 HTTP/1.1
+Host: 192.168.79.22:8080
+
+
+右键：
+Send to Intruder
+
+
+2. 设置 Positions
+进入：
+Intruder → Positions
+
+
+点击：
+Clear §
+
+
+清除默认标记。
+
+然后选中：
+1
+
+
+点击：
+Add §
+
+
+最后应该看到：
+GET /?id=§1§ HTTP/1.1
+
+
+这里的 § 表示需要替换的位置。
+3. 设置 Payloads
+进入：
+Payloads
+
+
+选择：
+Payload type: Simple list
+
+
+添加以下测试数据：
+1
+2
+3
+4
+5
+
+
+4. 开始测试
+点击：
+Start attack
+
+
+Burp Suite 会依次发送请求。
+
+观察结果：
+Payload	Status	Length
+1	200	实际返回值
+2	200	实际返回值
+3	200	实际返回值
+4	200	实际返回值
+5	200	实际返回值
+
+上表只是结果记录格式，具体状态码和长度以你的靶场实际返回为准。
+
+重点观察：
+- 不同参数是否返回不同内容？
+- 是否出现 404？
+- 是否出现 500？
+- 响应长度是否明显不同？
+这就是简单的参数自动化测试。
+
+八、Burp Suite 中几个必须掌握的 HTTP 概念
+名称	含义
+Request	客户端发给服务器的请求
+Response	服务器返回给客户端的响应
+Header	HTTP 请求头或响应头
+Body	HTTP 请求主体或响应主体
+Cookie	浏览器保存的站点状态数据
+Session	服务器用于维护用户会话的机制
+Parameter	URL 或请求主体中的参数
+Status Code	HTTP 状态码
+
+特别注意 Cookie 和 Session：
+
+例如：
+Cookie: PHPSESSID=abc123
+
+
+PHPSESSID 通常是 PHP 用来识别用户会话的标识。
+
+如果服务器使用这个 Cookie 识别登录用户，那么修改 Cookie 就可能改变服务器识别的用户身份。
+
+这也是后续学习身份认证、Session 安全和越权漏洞的重要基础。
+九、本节课知识总结
+Burp Suite 四大核心功能
+
+Proxy
+
+拦截、查看、修改 HTTP 请求
+
+
+
+
+Repeater
+
+重复发送请求，手动验证漏洞
+
+
+
+
+Intruder
+
+自动替换参数，批量测试
+
+
+
+
+HTTP History
+
+查看历史请求和响应
+
+
+
+十、本节课练习题
+课后测试
+5/5 已作答
+
+1. Burp Suite 中负责拦截 HTTP 请求的模块是哪个？
+
+A. Repeater
+
+B. Proxy
+
+C. Intruder
+
+D. Decoder
+
+回答正确
+
+Proxy 是代理模块，负责拦截、查看、修改和转发请求。
+
+
+
+2. 哪个模块可以重复发送 HTTP 请求？
+
+A. Proxy
+
+B. Intruder
+
+C. Repeater
+
+D. Sequencer
+
+回答正确
+
+Repeater 用于手动修改和重放 HTTP 请求。
+
+
+
+3. Intruder 中的 § 符号表示什么？
+
+A. 请求头
+
+B. 替换位置
+
+C. 响应状态码
+
+D. Cookie
+
+回答正确
+
+§ 标记的是需要自动替换的参数位置。
+
+
+
+4. HTTP 请求中的 Host 字段表示什么？
+
+A. 浏览器版本
+
+B. 目标主机
+
+C. 用户密码
+
+D. 请求方法
+
+回答正确
+
+Host 指定 HTTP 请求要访问的目标主机，通常包含域名或 IP 和可选端口。
+
+
+
+5. Burp Suite 默认代理监听端口通常是多少？
+
+A. 80
+
+B. 443
+
+C. 8080
+
+D. 3306
+
+回答正确
+
+Burp Suite 默认 Proxy listener 通常是 127.0.0.1:8080。
+
+
+提交答案并查看成绩得分：100 / 100
+重新测试
+十一、实战作业
+本节课请你完成以下任务：
+- [ ] 在 Kali Linux 中启动 Burp Suite。
+- [ ] 配置 Firefox 浏览器代理。
+- [ ] 使用 Proxy 成功拦截 DVWA 请求。
+- [ ] 修改 HTTP 请求中的参数并 Forward。
+- [ ] 使用 Repeater 重放请求。
+- [ ] 使用 Intruder 测试 1～5 五个参数。
+- [ ] 查看 HTTP History 历史记录。
+本节课官方学习资料：
+
+PortSwigger Web Security Academy
+Burp Suite 官方学习平台，包含免费教程和实验靶场进入官方学习平台
+
+
+下一课预告：
+第21课：SQL 注入漏洞原理与实战
+主要内容：
+1. SQL 注入原理。
+2. GET 型 SQL 注入。
+3. POST 型 SQL 注入。
+4. 数字型与字符型注入。
+5. 联合查询注入。
+6. 使用 Burp Suite 辅助测试 SQL 注入。
+7. SQL 注入漏洞防御。
+下一课我们就开始真正接触 Web 漏洞挖掘。所有实战都在你自己的 DVWA 靶场中进行。

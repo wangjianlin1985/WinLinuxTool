@@ -1,0 +1,612 @@
+第16课：Python 数据包分析与自动化
+网络安全实战课程
+ 第16 / 60课
+
+
+本节课学习 Scapy 数据包分析与自动化，掌握使用 Python 构造、发送、捕获、解析网络数据包的方法。
+
+这一课非常重要，因为以后学习 ARP 欺骗原理、网络协议分析、流量检测、漏洞验证和渗透测试自动化时，都会用到 Scapy。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+12
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+一、学习目标
+学完本节课，你应该能够：
+1. 理解 Scapy 的工作原理。
+2. 使用 Python 构造 Ethernet、IP、TCP、UDP、ICMP 数据包。
+3. 使用 Scapy 发送网络数据包。
+4. 捕获网络流量。
+5. 解析数据包中的 IP、端口、协议等信息。
+6. 编写简单的网络流量分析工具。
+7. 实现自动化数据包分析。
+二、Scapy 是什么？
+1. Scapy 简介
+
+Scapy 是一个基于 Python 的网络数据包处理工具。
+
+它可以帮助我们：
+- 构造各种网络数据包。
+- 发送 TCP、UDP、ICMP 等数据包。
+- 捕获网络中的数据包。
+- 分析数据包结构。
+- 修改数据包中的字段。
+- 编写自动化网络测试程序。
+与 Wireshark 相比：
+工具	主要用途
+Wireshark	图形化抓包和流量分析
+tcpdump	命令行抓包
+Scapy	Python 自动构造、发送和分析数据包
+
+简单理解：
+
+Wireshark 主要负责观察网络数据，Scapy 不仅能观察，还能通过 Python 主动构造和发送网络数据。
+
+2. Scapy 的工作原理
+
+
+
+
+
+
+
+
+obriain.com
+
+
+网络数据包通常由多个协议层组成：
+Ethernet（以太网层）
+       |
+       v
+IP（网络层）
+       |
+       v
+TCP（传输层）
+       |
+       v
+HTTP（应用层）
+       |
+       v
+Payload（数据内容）
+
+
+Scapy 可以让我们分别操作这些协议层。
+
+例如：
+packet = Ether() / IP() / TCP() / "Hello"
+
+
+
+这段代码就构造了一个包含以太网层、IP 层、TCP 层和数据内容的数据包。
+
+这里的 / 是 Scapy 特有的协议层组合操作符，不是除法。
+三、安装 Scapy
+我们继续使用之前的 Kali Linux 环境。
+
+实验环境：
+虚拟机	IP 地址	用途
+Kali Linux	192.168.79.20	攻击测试机、Python 开发机
+Metasploitable 2	192.168.79.21	靶机
+Ubuntu 16.04	192.168.79.22	DVWA 靶场
+
+本节课所有主动发送的数据包都限定在自己的 VMware 实验网络中。
+3.1 检查 Python 虚拟环境
+激活之前创建的虚拟环境：
+source ~/python-security/venv/bin/activate
+
+
+检查 Python 版本：
+python --version
+
+
+检查 pip：
+python -m pip --version
+
+
+3.2 安装 Scapy
+执行：
+python -m pip install scapy
+
+
+查看版本：
+python -m pip show scapy
+
+
+验证是否安装成功：
+python -c "import scapy.all as scapy; print('Scapy 安装成功')"
+
+
+如果输出：
+Scapy 安装成功
+
+
+说明安装成功。
+
+注意：Scapy 的部分底层网络操作需要 root 权限。后面执行抓包和发送实验时，我们会使用 sudo 或 root 权限运行程序。
+四、认识 Scapy 的基本协议层
+Scapy 提供了很多网络协议类。
+
+常见协议如下：
+协议类	对应协议	作用
+Ether()	Ethernet	以太网帧
+ARP()	ARP	地址解析协议
+IP()	IPv4	网络层
+TCP()	TCP	可靠传输
+UDP()	UDP	无连接传输
+ICMP()	ICMP	网络控制消息
+DNS()	DNS	域名解析
+Raw()	原始数据	数据载荷
+
+4.1 导入 Scapy
+创建 Python 文件：
+cd ~/python-security
+nano lesson16.py
+
+
+输入：
+from scapy.all import *print("Scapy 导入成功")
+
+
+
+运行：
+python lesson16.py
+
+
+如果输出：
+Scapy 导入成功
+
+
+说明可以正常使用。
+4.2 查看协议字段
+执行：
+from scapy.all import *IP().show()
+
+
+
+可以查看 IP 协议默认字段。
+
+例如：
+###[ IP ]###
+  version   = 4
+  ihl       = None
+  tos       = 0
+  len       = None
+  id        = 1
+  flags     =
+  frag      = 0
+  ttl       = 64
+  proto     = hopopt
+  chksum    = None
+  src       = 127.0.0.1
+  dst       = 127.0.0.1
+
+
+这些字段分别代表：
+- version：IP 协议版本。
+- ttl：生存时间。
+- src：源 IP 地址。
+- dst：目标 IP 地址。
+- proto：上层协议类型。
+- chksum：校验和。
+None 表示字段暂未指定，部分字段会在序列化时自动计算。
+五、Python 构造网络数据包
+这是本节课的核心内容之一。
+5.1 构造 IP 数据包
+from scapy.all import *packet = IP(    src="192.168.79.20",    dst="192.168.79.21")packet.show()
+
+
+
+解释：
+- src：源 IP 地址，也就是 Kali。
+- dst：目标 IP 地址，也就是 Metasploitable 2。
+这里仅仅构造数据包，还没有发送。
+5.2 构造 ICMP 数据包
+ICMP 通常用于网络诊断，例如 ping。
+from scapy.all import *packet = IP(    dst="192.168.79.21") / ICMP()packet.show()
+
+
+
+数据包结构：
+IP
+ |
+ICMP
+
+
+5.3 构造 TCP 数据包
+from scapy.all import *packet = IP(    dst="192.168.79.21") / TCP(    dport=80,    flags="S")packet.show()
+
+
+
+解释：
+- dport=80：目标端口为 80。
+- flags="S"：TCP SYN 标志位。
+这里构造的是一个 TCP SYN 数据包。
+
+常见 TCP 标志位：
+标志	含义
+S	SYN，建立连接
+A	ACK，确认
+F	FIN，结束连接
+R	RST，重置连接
+P	PSH，推送数据
+U	URG，紧急数据
+
+5.4 构造 UDP 数据包
+from scapy.all import *packet = IP(    dst="192.168.79.21") / UDP(    dport=53)packet.show()
+
+
+
+这里构造的是一个目标 UDP 53 端口的数据包。
+六、发送网络数据包
+Scapy 不仅能构造数据包，还可以主动发送数据包。
+
+这里要理解两个重要函数：
+函数	作用
+send()	在第三层发送 IP 数据包
+sendp()	在第二层发送以太网数据帧
+
+6.1 使用 send() 发送 ICMP
+在 Kali 中创建：
+from scapy.all import *packet = IP(    dst="192.168.79.21") / ICMP()send(packet)
+
+
+
+执行：
+sudo /home/kali/python-security/venv/bin/python lesson16.py
+
+
+如果网络正常，可以看到 Scapy 输出发送统计信息。
+
+然后在 Kali 中执行：
+ping -c 4 192.168.79.21
+
+
+对比两种方式：
+- ping：调用系统网络工具发送 ICMP。
+- Scapy：使用 Python 自己构造并发送 ICMP。
+6.2 send() 和 sendp() 的区别
+
+
+
+
+
+
+
+
+sourceforge.net
+
+
+send()：
+send(IP(dst="192.168.79.21") / ICMP())
+
+
+
+sendp()：
+sendp(    Ether() / IP(dst="192.168.79.21") / ICMP(),    iface="eth0")
+
+
+
+区别：
+- send()：Scapy 处理 IP 层发送。
+- sendp()：需要自己构造 Ethernet 层，并指定网卡。
+注意：实际实验中，网卡名称要以 ip link 的结果为准。
+七、使用 Scapy 捕获网络数据包
+这是本节课另一个核心知识点。
+7.1 使用 sniff() 抓包
+Scapy 提供 sniff() 函数用于捕获网络数据包。
+
+创建：
+from scapy.all import *packets = sniff(    iface="eth0",    count=10)print(packets.summary())
+
+
+
+解释：
+- iface：指定抓包网卡。
+- count：捕获数据包数量。
+- summary()：简要显示捕获结果。
+执行：
+sudo /home/kali/python-security/venv/bin/python lesson16.py
+
+
+然后可以在另一终端执行：
+ping 192.168.79.21
+
+
+观察抓包结果。
+7.2 只捕获 ICMP 数据包
+from scapy.all import *packets = sniff(    iface="eth0",    filter="icmp",    count=10)packets.summary()
+
+
+
+这里的：
+filter="icmp"
+
+
+
+是使用 BPF 过滤表达式，只捕获 ICMP 数据包。
+
+常见过滤条件：
+过滤表达式	含义
+icmp	ICMP 数据包
+tcp	TCP 数据包
+udp	UDP 数据包
+port 80	端口 80
+host 192.168.79.21	指定主机
+tcp port 443	TCP 443 端口
+
+7.3 实时显示抓包内容
+from scapy.all import *def packet_callback(packet):    print(packet.summary())sniff(    iface="eth0",    prn=packet_callback,    filter="icmp",    count=10)
+
+
+
+这里的 prn 参数可以指定一个回调函数。
+
+每捕获到一个符合条件的数据包，就调用一次 packet_callback()。
+八、解析网络数据包
+现在我们已经能够捕获数据包，接下来学习如何从数据包中提取信息。
+8.1 判断数据包是否包含 IP 层
+from scapy.all import *packet = IP(dst="192.168.79.21") / ICMP()if IP in packet:    print("包含 IP 层")if ICMP in packet:    print("包含 ICMP 层")
+
+
+
+输出：
+包含 IP 层
+包含 ICMP 层
+
+
+8.2 提取源 IP 和目标 IP
+from scapy.all import *packet = IP(    src="192.168.79.20",    dst="192.168.79.21") / ICMP()print("源 IP:", packet[IP].src)print("目标 IP:", packet[IP].dst)
+
+
+
+输出：
+源 IP: 192.168.79.20
+目标 IP: 192.168.79.21
+
+
+8.3 提取 TCP 端口
+from scapy.all import *packet = IP(dst="192.168.79.21") / TCP(    sport=12345,    dport=80)print("源端口:", packet[TCP].sport)print("目标端口:", packet[TCP].dport)
+
+
+
+输出：
+源端口: 12345
+目标端口: 80
+
+
+8.4 解析捕获的数据包
+from scapy.all import *def packet_callback(packet):    if IP in packet:        print("源 IP:", packet[IP].src)        print("目标 IP:", packet[IP].dst)        if TCP in packet:            print("协议: TCP")            print("源端口:", packet[TCP].sport)            print("目标端口:", packet[TCP].dport)        elif UDP in packet:            print("协议: UDP")            print("源端口:", packet[UDP].sport)            print("目标端口:", packet[UDP].dport)        elif ICMP in packet:            print("协议: ICMP")        print("-" * 40)sniff(    iface="eth0",    prn=packet_callback,    count=20)
+
+
+
+这就是一个简单的数据包解析程序。
+九、读取和保存 PCAP 抓包文件
+PCAP 是常见的网络数据包保存格式。
+
+Wireshark 可以打开 PCAP 文件，Scapy 也可以读取和写入。
+9.1 保存抓取的数据包
+from scapy.all import *packets = sniff(    iface="eth0",    filter="icmp",    count=10)wrpcap("lesson16.pcap", packets)print("抓包文件保存成功")
+
+
+
+执行后，会生成：
+lesson16.pcap
+
+
+9.2 读取 PCAP 文件
+from scapy.all import *packets = rdpcap("lesson16.pcap")print("数据包数量:", len(packets))packets.summary()
+
+
+
+9.3 遍历 PCAP 文件
+from scapy.all import *packets = rdpcap("lesson16.pcap")for packet in packets:    if IP in packet:        print("源 IP:", packet[IP].src)        print("目标 IP:", packet[IP].dst)        print("数据包:", packet.summary())        print("-" * 40)
+
+
+
+这就实现了对历史网络流量的自动化分析。
+十、实战：开发 Python 网络流量分析器
+现在把前面的知识整合起来，编写一个完整的小工具。
+本节综合实战
+功能：
+1. 实时捕获网络数据包。
+2. 提取源 IP 和目标 IP。
+3. 判断 TCP、UDP、ICMP 协议。
+4. 提取 TCP 和 UDP 端口。
+5. 输出数据包分析结果。
+创建文件：
+nano traffic_analyzer.py
+
+
+输入完整代码：
+from scapy.all import *    if IP not in packet:        return    src_ip = packet[IP].src    dst_ip = packet[IP].dst    print("=" * 50)    print("源 IP:", src_ip)    print("目标 IP:", dst_ip)    if TCP in packet:        print("协议: TCP")        print("源端口:", packet[TCP].sport)        print("目标端口:", packet[TCP].dport)    elif UDP in packet:        print("协议: UDP")        print("源端口:", packet[UDP].sport)        print("目标端口:", packet[UDP].dport)    elif ICMP in packet:        print("协议: ICMP")    else:        print("协议: 其他")    print("=" * 50)print("Python 网络流量分析器启动")print("等待捕获数据包...")sniff(    iface="eth0",    prn=analyze_packet,    filter="ip",    count=30)print("数据包分析结束")
+
+
+
+运行：
+sudo /home/kali/python-security/venv/bin/python traffic_analyzer.py
+
+
+然后在另一终端执行：
+ping -c 4 192.168.79.21
+
+
+再执行：
+curl http://192.168.79.22
+
+
+观察分析器输出。
+
+你应该能看到不同协议的数据包以及源 IP、目标 IP、端口信息。
+
+注意：sniff() 默认会捕获符合条件的流量，实际能看到哪些数据包还取决于网卡、网络拓扑和系统权限。
+十一、常见问题
+1. 为什么运行 Scapy 报 Permission denied？
+
+因为抓包和部分原始套接字操作需要管理员权限。
+
+使用：
+sudo /home/kali/python-security/venv/bin/python traffic_analyzer.py
+
+
+2. 为什么 sniff() 一直没有数据？
+
+检查网卡名称：
+ip link
+
+
+检查网卡 IP：
+ip addr
+
+
+确认使用的网卡是实际连接 VMnet8 的网卡。
+
+3. 为什么 Windows 上 Wireshark 能看到的数据，Kali 不一定能看到？
+
+因为 VMware 虚拟网络中的数据包可见范围取决于网络连接方式、网卡模式和流量经过路径。普通虚拟机网卡通常不会自动收到其他虚拟机之间的全部单播流量。
+
+4. Scapy 和 Nmap 有什么区别？
+- Nmap：专业网络扫描工具。
+- Scapy：灵活的数据包构造、发送和分析工具。
+两者可以配合使用。
+十二、本节课知识总结
+知识点	关键函数或类
+导入 Scapy	from scapy.all import *
+构造 IP	IP()
+构造 TCP	TCP()
+构造 UDP	UDP()
+构造 ICMP	ICMP()
+构造以太网帧	Ether()
+发送 IP 数据包	send()
+发送以太网帧	sendp()
+捕获数据包	sniff()
+判断协议层	IP in packet
+提取字段	packet[IP].src
+保存 PCAP	wrpcap()
+读取 PCAP	rdpcap()
+
+十三、本节课练习题
+建议先自己完成，再对照答案。
+课堂测试
+5/5 已作答
+
+1. Scapy 主要用于什么？
+
+只用于扫描 TCP 端口
+
+构造、发送、捕获和解析网络数据包
+
+只用于破解 Wi-Fi 密码
+
+只用于分析 Windows 日志
+
+回答正确：Scapy 是 Python 网络数据包处理工具。
+
+
+2. send() 和 sendp() 有什么区别？
+
+完全一样
+
+send() 发送 IP 层数据包，sendp() 发送第二层数据帧
+
+send() 只能发送 TCP
+
+sendp() 只能发送 UDP
+
+回答正确：send() 工作在第三层，sendp() 工作在第二层。
+
+
+3. 哪个函数用于捕获数据包？
+
+send()
+
+rdpcap()
+
+sniff()
+
+IP()
+
+回答正确：sniff() 用于实时捕获网络数据包。
+
+
+4. 如何获取数据包的目标 IP？
+
+packet[IP].dst
+
+packet[TCP].dst
+
+packet[IP].sport
+
+packet[UDP].src
+
+回答正确：目标 IP 是 IP 层的 dst 字段。
+
+
+5. 哪个函数可以读取 PCAP 文件？
+
+wrpcap()
+
+rdpcap()
+
+sniff()
+
+sendp()
+
+回答正确：rdpcap() 读取 PCAP，wrpcap() 保存 PCAP。
+
+5 / 5 分
+重新答题
+十四、下一课预告
+第17课
+Web 安全基础与漏洞原理
+学习内容：
+- HTTP 请求与响应安全
+- Cookie 与 Session 安全
+- SQL 注入原理
+- XSS 跨站脚本攻击原理
+- CSRF 跨站请求伪造
+- DVWA 靶场漏洞实践
+
+
+
+
+
+
+
+
+platform.qa.com
+
+
+
+本节课最重要的任务： 自己运行第十节的 traffic_analyzer.py，分别用 ping 和 curl 产生网络流量，观察 Scapy 如何自动识别协议和提取数据包字段。

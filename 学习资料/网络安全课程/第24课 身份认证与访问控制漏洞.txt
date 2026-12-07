@@ -1,0 +1,462 @@
+第24课 身份认证与访问控制漏洞
+本课学习内容： 暴力破解防护、会话安全、越权访问
+一、课程目标
+学完本课，你需要掌握：
+1. 理解 Web 网站如何验证用户身份。
+2. 理解暴力破解、弱密码、密码喷洒等攻击原理。
+3. 掌握登录接口的安全防护方法。
+4. 理解 Cookie、Session、Session ID 的工作原理。
+5. 掌握会话劫持、会话固定等漏洞原理。
+6. 理解水平越权和垂直越权。
+7. 使用 DVWA 实际演示访问控制漏洞。
+8. 学会使用 Burp Suite 抓包、修改参数和验证漏洞。
+二、身份认证和访问控制是什么？
+先理解两个非常重要的概念。
+
+1. 身份认证（Authentication）
+
+用来确认你是谁。
+
+例如你登录一个网站：
+- 用户名：admin
+- 密码：123456
+网站验证用户名和密码是否正确。
+
+验证成功，说明网站确认了你的身份。
+
+2. 访问控制（Authorization）
+
+用来判断你能做什么。
+
+例如：
+- 普通用户：只能查看自己的订单。
+- VIP 用户：可以查看 VIP 内容。
+- 管理员：可以管理用户、修改系统配置。
+即使你成功登录了，也不代表你有权限访问所有资源。
+
+记住：身份认证解决你是谁，访问控制解决你能做什么。
+三、暴力破解漏洞（Brute Force）
+1. 什么是暴力破解？
+假设一个网站的登录页面：
+用户登录
+
+用户名
+admin
+密码
+
+
+登录
+
+示意登录界面
+攻击者尝试使用大量不同密码登录，直到找到正确密码。
+
+例如：
+admin / 123456
+admin / 12345678
+admin / password
+admin / admin123
+admin / qwerty
+
+
+如果网站没有限制登录次数，就可能被不断尝试。
+2. 暴力破解有哪些类型？
+类型	原理
+暴力破解	尝试大量密码组合
+字典攻击	使用常见密码字典
+密码喷洒	使用少量常见密码尝试多个账户
+凭证填充	使用其他网站泄露的账号密码组合
+
+注意：密码喷洒不是对一个账户尝试大量密码，而是对多个账户尝试少量常见密码。
+3. DVWA 实战：暴力破解
+我们使用之前搭建的 DVWA 靶场：
+靶场
+Ubuntu 16.04 + Docker DVWA
+
+靶机地址：192.168.79.22
+
+浏览器访问：
+http://192.168.79.22:8080/
+
+
+DVWA 默认登录账号：
+Username: admin
+Password: password
+
+
+登录后：
+1. 找到左侧 DVWA Security。
+2. 将安全等级设置为 Low。
+3. 点击 Submit。
+4. 找到左侧 Brute Force。
+5. 观察用户名和密码输入框。
+
+
+
+
+
+
+
+
+samsclass.info
+
+
+4. 使用 Burp Suite 分析登录请求
+打开 Burp Suite，按照下面步骤操作：
+1. 打开 Proxy。
+2. 确保拦截功能开启。
+3. 浏览器进入 DVWA 的 Brute Force 页面。
+4. 输入测试用户名和密码。
+5. 点击 Login。
+6. Burp Suite 捕获 HTTP 请求。
+你可能看到类似请求：
+GET /vulnerabilities/brute/?username=admin&password=123456&Login=Login HTTP/1.1
+Host: 192.168.79.22:8080
+Cookie: PHPSESSID=xxxxxxxx; security=low
+
+
+这里重点观察：
+- username：用户名参数。
+- password：密码参数。
+- Login：登录操作参数。
+- PHPSESSID：当前会话标识。
+- security：DVWA 安全等级。
+点击 Send to Repeater，将请求发送到 Repeater。
+
+修改 password 参数，再点击 Send，观察服务器返回结果的变化。
+
+本实验重点： 理解登录请求的组成，观察服务器如何判断用户名和密码是否正确。
+5. 如何防御暴力破解？
+防御措施	作用
+登录失败次数限制	限制连续错误尝试
+登录速率限制	限制单位时间内请求次数
+多因素认证 MFA	增加第二层身份验证
+验证码	增加自动化尝试成本
+异常登录检测	识别异常 IP 和登录行为
+密码策略	禁止常见弱密码
+密码哈希	安全存储密码
+
+特别注意：不要只依赖验证码。验证码可能被绕过，应该结合速率限制、账户风险检测和 MFA。
+四、会话安全（Session Security）
+1. 为什么需要 Session？
+HTTP 协议本身是无状态的。
+
+意味着服务器不会天然记住你上一次请求是谁。
+
+例如：
+
+第一次请求：
+POST /login HTTP/1.1
+
+username=admin&password=password
+
+
+登录成功后，服务器创建 Session，并向浏览器返回：
+HTTP/1.1 200 OK
+Set-Cookie: PHPSESSID=abc123; Path=/; HttpOnly
+
+
+浏览器保存 Cookie。
+
+第二次请求：
+GET /user/profile HTTP/1.1
+Cookie: PHPSESSID=abc123
+
+
+服务器通过 PHPSESSID 找到对应的 Session，识别当前用户。
+
+
+
+
+
+
+
+
+medium.com
+
+
+2. Cookie 和 Session 有什么区别？
+对比	Cookie	Session
+存储位置	浏览器	通常存储在服务器
+主要作用	保存客户端数据	保存服务端会话状态
+生命周期	可设置过期时间	由服务器管理
+安全性	需要防止泄露和篡改	需要保护会话标识
+
+注意：Session 不一定都存储在服务器内存，也可能存储在 Redis 或数据库中。
+3. Session 劫持（Session Hijacking）
+什么是 Session 劫持？
+
+假设：
+- 用户 A 登录网站。
+- 网站给用户 A 分配 Session ID。
+- 攻击者获得了用户 A 的 Session ID。
+- 攻击者尝试使用该 Session ID 访问网站。
+如果服务器只依赖这个 Session ID 判断身份，攻击者可能冒充用户 A。
+
+这就是 Session 劫持。
+
+核心问题：Session ID 一旦泄露，就可能被别人冒用。
+4. Session 固定攻击（Session Fixation）
+这种攻击和 Session 劫持不一样。
+
+Session 劫持：攻击者获取已经建立的有效会话。
+
+Session 固定：攻击者试图让受害者使用攻击者预先知道的 Session ID。
+
+如果网站登录成功后没有重新生成 Session ID，攻击者就可能利用这个问题。
+
+防御方法：
+- 登录成功后重新生成 Session ID。
+- 退出登录时销毁服务器端 Session。
+- 设置合理的会话过期时间。
+- 使用 HTTPS。
+- 防止 XSS 窃取会话信息。
+5. Cookie 安全属性
+你在第19课已经接触过 HTTP Cookie，这里进一步理解三个重要属性。
+Set-Cookie: PHPSESSID=abc123; HttpOnly; Secure; SameSite=Lax
+
+
+属性	作用
+HttpOnly	禁止 JavaScript 通过 document.cookie 读取该 Cookie
+Secure	仅通过 HTTPS 发送 Cookie
+SameSite	限制跨站请求携带 Cookie
+
+注意：
+- HttpOnly 可以降低部分 XSS 窃取 Cookie 的风险，但不能阻止 XSS 本身。
+- Secure 不代表 Cookie 被加密存储，而是限制传输渠道。
+- SameSite 可以帮助防御 CSRF，但不能替代完整的 CSRF 防护。
+五、越权访问漏洞（Broken Access Control）
+这是本课最重要的部分之一。
+1. 什么是越权？
+假设一个商城有两个用户：
+用户	用户ID	订单
+张三	1001	订单A
+李四	1002	订单B
+
+正常情况下：
+
+张三只能查看自己的订单。
+
+但如果网站使用这样的地址：
+http://example.com/order.php?id=1001
+
+
+张三把 1001 修改为 1002：
+http://example.com/order.php?id=1002
+
+
+如果网站直接返回李四的订单，没有验证订单归属，就产生了越权访问漏洞。
+2. 水平越权（Horizontal Privilege Escalation）
+重点掌握
+同等级用户之间，访问了其他用户的数据。
+
+例如：
+- 普通用户 A 查看普通用户 B 的个人资料。
+- 普通用户 A 查看普通用户 B 的订单。
+- 普通用户 A 修改普通用户 B 的收货地址。
+
+
+
+
+
+
+
+
+medium.com
+
+
+关键：用户角色相同，但访问了不属于自己的资源。
+3. 垂直越权（Vertical Privilege Escalation）
+普通用户访问了管理员才能访问的功能。
+
+例如：
+/admin/user-list.php
+/admin/delete-user.php?id=1001
+/admin/config.php
+
+
+普通用户如果可以直接访问这些管理接口，就可能产生垂直越权。
+
+
+
+
+
+
+
+
+medium.com
+
+
+关键：低权限用户访问了高权限功能。
+4. 水平越权和垂直越权的区别
+对比	水平越权	垂直越权
+攻击对象	同级用户	不同权限等级用户
+典型场景	A 查看 B 的订单	普通用户访问后台
+主要问题	缺少资源归属校验	缺少角色权限校验
+
+六、DVWA 越权访问实战
+这里我们使用 DVWA 的弱密码及访问控制相关功能，重点学习如何使用 Burp Suite 分析访问权限。
+
+先进入：
+http://192.168.79.22:8080/
+
+
+DVWA 默认没有一个完整的订单管理模块，所以我们使用 DVWA 的 CSRF、File Inclusion 等页面理解请求控制，再结合下面的自建模拟案例学习 IDOR 越权。
+实验一：模拟水平越权
+假设有一个用户资料接口：
+GET /api/user/profile?id=1001 HTTP/1.1
+Host: 192.168.79.22:8080
+Cookie: PHPSESSID=your_session_id
+
+
+当前登录用户是 1001。
+
+现在将请求中的 ID 修改成 1002：
+GET /api/user/profile?id=1002 HTTP/1.1
+Host: 192.168.79.22:8080
+Cookie: PHPSESSID=your_session_id
+
+
+如果服务器返回了用户 1002 的资料，而当前用户是 1001，就说明缺少资源归属验证。
+
+注意：这是用于理解漏洞原理的模拟请求，并不是 DVWA 自带的真实接口。
+实验二：模拟垂直越权
+假设：
+
+普通用户登录成功后访问：
+/admin/users
+
+
+如果服务器直接返回管理员用户列表，没有判断当前用户角色，就存在垂直越权。
+
+使用 Burp Suite：
+1. 以普通用户身份登录测试系统。
+2. 访问普通用户可以访问的页面。
+3. 在 Proxy 中捕获请求。
+4. 将请求路径替换为受保护的管理接口。
+5. 发送请求。
+6. 检查服务器是否正确返回 403 Forbidden。
+只在自己的靶场或授权测试环境中进行。
+七、开发人员如何修复越权漏洞？
+这是非常重要的知识点。
+
+错误写法：
+user_id = request.args.get("id")user = db.query(    "SELECT * FROM users WHERE id = %s",    [user_id])
+
+
+
+问题：只根据用户提交的 ID 查询，没有验证当前登录用户是否有权访问。
+
+正确写法：
+current_user_id = session["user_id"]requested_user_id = request.args.get("id")if str(current_user_id) != str(requested_user_id):    return "Forbidden", 403user = db.query(    "SELECT * FROM users WHERE id = %s",    [requested_user_id])
+
+
+
+这个例子演示的是普通用户只能查看自己的资料。
+
+实际项目还要考虑管理员权限、资源归属关系、组织隔离以及更复杂的授权规则。
+
+安全原则：每一次敏感资源访问，都必须在服务器端验证权限。
+
+不能只依靠：
+- 隐藏前端按钮。
+- 修改 URL 不显示 ID。
+- 前端 JavaScript 判断。
+- 用户是否知道接口地址。
+八、本课知识总结
+知识点	必须掌握的内容
+身份认证	Authentication
+访问控制	Authorization
+暴力破解	字典攻击、密码喷洒、凭证填充
+会话劫持	Session ID 泄露和冒用
+会话固定	登录前后 Session ID 未更新
+Cookie 安全	HttpOnly、Secure、SameSite
+水平越权	同级用户访问他人资源
+垂直越权	低权限访问高权限功能
+IDOR	不安全的直接对象引用
+
+九、本课练习题
+课后测试
+5/5 已作答
+
+1. Authentication 和 Authorization 分别代表什么？
+
+身份认证、访问控制
+
+访问控制、身份认证
+
+数据加密、数据解密
+
+回答正确
+
+Authentication 确认你是谁，Authorization 判断你能做什么。
+
+
+
+2. 普通用户 A 修改订单 ID，查看普通用户 B 的订单，属于什么漏洞？
+
+垂直越权
+
+水平越权
+
+SQL 注入
+
+回答正确
+
+两个用户权限等级相同，属于水平越权。
+
+
+
+3. 普通用户可以直接访问管理员后台，属于什么漏洞？
+
+水平越权
+
+XSS
+
+垂直越权
+
+回答正确
+
+普通用户访问高权限功能，属于垂直越权。
+
+
+
+4. HttpOnly 的主要作用是什么？
+
+强制 HTTPS
+
+限制 JavaScript 读取 Cookie
+
+自动加密密码
+
+回答正确
+
+HttpOnly 限制 JavaScript 通过 document.cookie 读取 Cookie。
+
+
+
+5. 网站登录成功后重新生成 Session ID，主要防御什么？
+
+Session 固定攻击
+
+SQL 注入
+
+目录遍历
+
+回答正确
+
+登录后更新 Session ID 可以防止攻击者利用预先固定的会话标识。
+
+
+得分：100/100
+重新测试
+十、下一课预告
+第25课：CSRF 跨站请求伪造与 SSRF 服务端请求伪造
+- CSRF 攻击原理与实战
+- CSRF Token 防御
+- SameSite Cookie
+- SSRF 漏洞原理
+- 内网资源访问风险
+- DVWA CSRF 实验
+- SSRF 漏洞检测与防御
+
+本课学习要求： 不只是记住概念，要能用 Burp Suite 抓取请求、修改参数，并判断服务器是否正确执行了身份验证和权限检查。

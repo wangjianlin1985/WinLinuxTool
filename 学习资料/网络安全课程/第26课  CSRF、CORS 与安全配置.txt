@@ -1,0 +1,812 @@
+第26课：CSRF、CORS 与安全配置
+Web 安全实战
+ 第26课 / 60课
+
+
+本节课重点学习三个知识点：
+1. CSRF（跨站请求伪造）：攻击者如何利用用户已经登录的身份，偷偷执行操作。
+2. CORS（跨域资源共享）：浏览器如何控制不同网站之间的资源访问。
+3. Web 安全配置：如何通过 Cookie、HTTP 响应头和服务器配置降低攻击风险。
+本节继续使用你目前的实验环境：
+虚拟机	IP 地址	用途
+Kali Linux	192.168.79.20	攻击测试机
+Metasploitable 2	192.168.79.21	漏洞靶机
+Ubuntu 16.04	192.168.79.22	Docker DVWA
+
+DVWA 地址：
+http://192.168.79.22:8080/
+
+
+
+一、CSRF 跨站请求伪造
+1.1 什么是 CSRF？
+CSRF 全称：
+
+Cross-Site Request Forgery（跨站请求伪造）
+
+先举一个生活中的例子。
+
+假设你登录了某个银行网站：
+https://bank.example.com
+
+
+登录成功后，浏览器保存了登录 Cookie：
+Cookie: sessionid=abc123
+
+
+此时，你访问了一个攻击者控制的网站。
+
+这个网站偷偷让你的浏览器向银行发送请求：
+<img src="https://bank.example.com/transfer?to=attacker&amount=1000">
+
+
+浏览器可能会自动向银行发送请求，并且在符合 Cookie 发送条件时，携带银行网站的 Cookie。
+
+如果银行没有进行 CSRF 防护，就可能错误地认为这是用户本人发起的转账操作。
+
+
+
+
+
+
+
+
+dev.to
+
+
+这里有一个非常重要的概念：
+
+CSRF 并不是攻击者窃取了你的 Cookie，而是利用浏览器自动携带身份凭证的机制。
+
+攻击者不一定知道你的 Cookie 内容，也可能诱导浏览器发起请求。
+1.2 CSRF 攻击成立的条件
+通常需要具备以下条件：
+1. 用户已经登录目标网站。
+2. 浏览器保存了有效的身份凭证。
+3. 浏览器访问攻击者控制的页面。
+4. 攻击者能够诱导浏览器向目标网站发送请求。
+5. 目标网站没有有效的 CSRF 防护。
+注意：现代浏览器的 SameSite Cookie 策略、跨站请求限制等可能阻止部分攻击，但不能因此认为 CSRF 不存在。
+1.3 CSRF 和 XSS 有什么区别？
+这是非常容易混淆的两个漏洞。
+对比	CSRF	XSS
+中文名称	跨站请求伪造	跨站脚本攻击
+核心问题	利用用户身份发起请求	在网页中执行恶意脚本
+是否需要登录	通常需要	不一定
+攻击目标	利用用户权限执行操作	利用浏览器执行脚本
+常见危害	修改密码、转账、修改资料	窃取页面数据、冒充用户操作
+防御方式	CSRF Token、SameSite	输出编码、输入过滤、CSP
+
+记忆：
+- CSRF：利用你的身份做事情。
+- XSS：让你的浏览器执行攻击者的脚本。
+
+二、DVWA 实战：理解 CSRF 漏洞
+这次使用你已经部署好的 DVWA。
+2.1 进入 DVWA
+浏览器访问：
+http://192.168.79.22:8080/
+
+
+登录 DVWA。
+
+默认账号通常为：
+Username: admin
+Password: password
+
+
+进入：
+DVWA Security
+
+
+将安全级别设置为：
+Low
+
+
+点击 Submit。
+
+然后进入：
+Vulnerabilities → CSRF
+
+
+
+
+
+
+
+
+
+
+medium.com
+
+
+2.2 观察修改密码请求
+DVWA 的 CSRF 页面通常提供两个密码输入框：
+New password
+Confirm new password
+
+
+假设你准备修改密码为：
+12345678
+
+
+输入两次，点击 Change。
+
+此时观察浏览器地址栏。
+
+低安全级别下，通常会看到类似请求：
+GET /vulnerabilities/csrf/?password_new=12345678&password_conf=12345678&Change=Change
+
+
+注意这里的重点：
+
+修改密码使用的是 GET 请求，而且没有 CSRF Token。
+
+这就是一个典型的 CSRF 风险设计。
+
+为什么？
+
+因为 GET 请求可以被图片、链接等 HTML 元素诱导发起。
+
+例如：
+<img src="http://192.168.79.22:8080/vulnerabilities/csrf/?password_new=12345678&password_conf=12345678&Change=Change">
+
+
+如果受害者已经登录 DVWA，并且浏览器满足 Cookie 发送条件，访问这个 HTML 页面时，就可能触发密码修改请求。
+
+这里只在自己的 DVWA 实验环境中验证，不要将这个测试页面用于真实网站。
+2.3 使用 Burp Suite 分析请求
+这部分你在第20课已经学习过 Burp Suite。
+
+操作步骤：
+1. 打开 Burp Suite。
+2. 进入 Proxy。
+3. 打开 Intercept。
+4. 在浏览器中提交密码修改。
+5. Burp 拦截请求。
+重点观察：
+GET /vulnerabilities/csrf/?password_new=12345678&password_conf=12345678&Change=Change HTTP/1.1
+Host: 192.168.79.22:8080
+Cookie: PHPSESSID=你的会话ID; security=low
+
+
+你需要理解：
+字段	作用
+GET	HTTP 请求方法
+password_new	新密码
+password_conf	确认密码
+Cookie	用户身份会话凭证
+PHPSESSID	PHP 会话标识
+security=low	DVWA 安全等级
+
+实验观察： 服务器为什么能够知道这次修改密码的请求来自已经登录的用户？
+
+因为浏览器发送了有效的 PHPSESSID，服务器通过它识别用户会话。
+
+三、CSRF Token 防御机制
+3.1 什么是 CSRF Token？
+CSRF Token 是服务器生成的一段随机、不可预测的令牌。
+
+例如：
+csrf_token=8f72a9c1e5d4
+
+
+服务器将 Token 与用户会话关联。
+
+当用户提交修改密码请求时，需要同时提交 Token：
+POST /change_password HTTP/1.1
+Host: example.com
+Cookie: sessionid=abc123
+Content-Type: application/x-www-form-urlencoded
+
+password=12345678&csrf_token=8f72a9c1e5d4
+
+
+服务器收到请求后：
+1. 获取当前用户的 Session。
+2. 取出服务器保存的 CSRF Token。
+3. 对比请求提交的 Token。
+4. Token 正确才允许修改密码。
+如果攻击者诱导用户访问恶意网站，通常无法读取目标网站页面中的 Token，因此无法构造有效请求。
+
+
+
+
+
+
+
+
+medium.com
+
+
+3.2 CSRF Token 防御示例
+下面使用 PHP 演示一个简化的安全实现。
+
+生成 Token：
+<?php
+session_start();
+
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+?>
+
+
+HTML 表单：
+<form method="POST" action="change_password.php">
+    <input type="password" name="password">
+
+    <input type="hidden"
+           name="csrf_token"
+           value="<?php echo htmlspecialchars($_SESSION['csrf_token']); ?>">
+
+    <button type="submit">修改密码</button>
+</form>
+
+
+服务器验证：
+<?php
+session_start();
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    exit("Method Not Allowed");
+}
+
+$token = $_POST['csrf_token'] ?? '';
+
+if (!hash_equals($_SESSION['csrf_token'] ?? '', $token)) {
+    http_response_code(403);
+    exit("CSRF Token Invalid");
+}
+
+// 这里还需要进行密码校验、哈希存储和业务处理
+
+echo "CSRF Token验证成功";
+?>
+
+
+这里有几个知识点：
+- random_bytes(32)：生成32字节安全随机数。
+- bin2hex()：将二进制转换为十六进制字符串。
+- $_SESSION：PHP 会话数据。
+- hash_equals()：安全比较两个字符串，降低时序攻击风险。
+- 403：服务器拒绝请求。
+注意：这是教学示例，真实密码修改接口还需要进行身份验证、密码哈希、密码策略和会话安全处理。
+
+四、SameSite Cookie 防御
+除了 CSRF Token，还有一个重要的防御机制：
+
+SameSite Cookie。
+
+它是 Cookie 的一个安全属性，用来控制跨站请求是否携带 Cookie。
+
+例如：
+Set-Cookie: sessionid=abc123; HttpOnly; Secure; SameSite=Lax
+
+
+SameSite 有三个常见值：
+属性	含义
+Strict	严格限制跨站请求携带 Cookie
+Lax	允许部分跨站顶层安全导航携带 Cookie
+None	允许跨站请求携带 Cookie，必须同时设置 Secure
+
+
+
+
+
+
+
+
+
+blog.techscore.com
+
+
+Strict
+Set-Cookie: sessionid=abc123; SameSite=Strict
+
+
+严格限制跨站请求携带 Cookie。
+Lax
+Set-Cookie: sessionid=abc123; SameSite=Lax
+
+
+允许部分跨站顶层导航携带 Cookie，例如用户点击外部网站链接进入目标网站。
+None
+Set-Cookie: sessionid=abc123; SameSite=None; Secure
+
+
+允许跨站请求携带 Cookie，但要求 HTTPS 安全连接。
+
+注意：SameSite 是 CSRF 防护的重要补充，但不能完全代替 CSRF Token。
+
+五、CORS 跨域资源共享
+接下来学习第二个知识点。
+5.1 什么是跨域？
+CORS 全称：
+
+Cross-Origin Resource Sharing。
+
+中文叫：
+
+跨域资源共享。
+
+首先理解什么是同源策略。
+
+浏览器通过三个条件判断两个 URL 是否同源：
+1. 协议（Protocol）
+2. 域名（Host）
+3. 端口（Port）
+这三个条件必须完全一致。
+
+例如：
+地址A	地址B	是否同源
+http://example.com	http://example.com	是
+http://example.com	https://example.com	否
+http://example.com	http://api.example.com	否
+http://example.com:80	http://example.com:8080	否
+
+你目前的 DVWA 地址：
+http://192.168.79.22:8080
+
+
+如果访问：
+http://192.168.79.22:8080/api/
+
+
+属于同源。
+
+如果访问：
+http://192.168.79.22:8081/api/
+
+
+由于端口不同，属于跨域。
+5.2 为什么浏览器要限制跨域？
+假设你已经登录某个网站：
+http://bank.example.com
+
+
+然后访问攻击者的网站：
+http://evil.example.com
+
+
+攻击者网站中的 JavaScript 尝试读取银行网站的数据：
+fetch("http://bank.example.com/api/account")
+    .then(response => response.text())
+    .then(data => console.log(data));
+
+
+浏览器的同源策略通常会阻止恶意网站读取银行网站返回的数据。
+
+注意：
+
+跨域不代表请求一定不能发送，而是浏览器对跨域响应的读取有安全限制。
+
+这点非常重要。
+
+CORS 就是服务器通过 HTTP 响应头，告诉浏览器允许哪些来源读取资源。
+5.3 CORS 响应头
+服务器可以返回：
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: http://example.com
+Access-Control-Allow-Methods: GET, POST
+Access-Control-Allow-Headers: Content-Type
+
+
+解释：
+响应头	作用
+Access-Control-Allow-Origin	允许哪个来源访问
+Access-Control-Allow-Methods	允许哪些 HTTP 方法
+Access-Control-Allow-Headers	允许哪些请求头
+Access-Control-Allow-Credentials	是否允许携带凭证
+Access-Control-Max-Age	预检请求结果缓存时间
+
+5.4 Access-Control-Allow-Origin
+这是最重要的 CORS 响应头。
+
+例如：
+Access-Control-Allow-Origin: https://www.example.com
+
+
+表示允许这个来源读取资源。
+
+也可以设置：
+Access-Control-Allow-Origin: *
+
+
+表示允许所有来源读取符合 CORS 规则的资源。
+
+但要注意：
+
+不能将 Access-Control-Allow-Origin: * 与 Access-Control-Allow-Credentials: true 组合使用。
+
+如果需要允许携带凭证，应该明确指定允许的 Origin。
+
+例如：
+Access-Control-Allow-Origin: https://www.example.com
+Access-Control-Allow-Credentials: true
+
+
+
+六、CORS 预检请求 OPTIONS
+这个知识点在 Burp Suite 中经常会遇到。
+
+有些跨域请求发送之前，浏览器会先发送一个 OPTIONS 请求。
+
+这个请求叫：
+
+Preflight Request（预检请求）。
+
+例如，网页准备发送：
+fetch("http://api.example.com/user", {
+    method: "PUT",
+    headers: {
+        "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+        username: "admin"
+    })
+});
+
+
+浏览器可能先发送：
+OPTIONS /user HTTP/1.1
+Host: api.example.com
+Origin: http://example.com
+Access-Control-Request-Method: PUT
+Access-Control-Request-Headers: content-type
+
+
+服务器返回：
+HTTP/1.1 204 No Content
+Access-Control-Allow-Origin: http://example.com
+Access-Control-Allow-Methods: GET, POST, PUT
+Access-Control-Allow-Headers: Content-Type
+
+
+如果预检通过，浏览器才会继续发送真正的 PUT 请求。
+
+
+
+
+
+
+
+
+linkedin.com
+
+
+为什么需要 OPTIONS？
+因为浏览器需要提前询问服务器：
+- 这个 Origin 能访问吗？
+- 允许使用 PUT 吗？
+- 允许使用 Content-Type 请求头吗？
+并不是所有跨域请求都需要预检。
+
+例如，符合条件的简单 GET 请求通常不需要预检。
+
+七、CORS 安全漏洞实战
+7.1 错误的 CORS 配置
+假设某个网站返回：
+Access-Control-Allow-Origin: *
+
+
+这代表任何来源都可以读取该资源的 CORS 响应。
+
+如果资源本身包含敏感信息，就可能造成数据泄露。
+
+另一个更加危险的配置是：
+
+服务器无条件反射请求中的 Origin：
+Origin: http://evil.example.com
+
+
+服务器直接返回：
+Access-Control-Allow-Origin: http://evil.example.com
+Access-Control-Allow-Credentials: true
+
+
+这意味着攻击者网站可能在受害者的浏览器中读取允许携带凭证的跨域响应。
+
+是否能成功，还取决于 Cookie 的 SameSite、Secure 等属性，以及服务器的身份认证和授权逻辑。
+7.2 Kali 使用 curl 检查 CORS
+在 Kali 中执行：
+curl -i -H "Origin: http://evil.example.com" http://192.168.79.22:8080/
+
+
+重点观察返回的 HTTP 响应头。
+
+查找：
+Access-Control-Allow-Origin:
+Access-Control-Allow-Credentials:
+Access-Control-Allow-Methods:
+
+
+也可以模拟 OPTIONS 预检请求：
+curl -i -X OPTIONS \
+-H "Origin: http://evil.example.com" \
+-H "Access-Control-Request-Method: PUT" \
+-H "Access-Control-Request-Headers: Content-Type" \
+http://192.168.79.22:8080/
+
+
+注意：curl 只负责发送请求，不会像浏览器一样执行 CORS 安全检查。因此，不能仅凭 curl 返回 200 就认定浏览器允许跨域读取。
+
+八、CSRF 与 CORS 的区别（重点）
+这两个概念一定要分清楚。
+对比	CSRF	CORS
+全称	Cross-Site Request Forgery	Cross-Origin Resource Sharing
+中文	跨站请求伪造	跨域资源共享
+性质	安全漏洞攻击方式	浏览器跨域访问机制
+核心问题	未经用户真实意愿发起操作	不同源网页读取资源的权限
+主要防御	CSRF Token、SameSite	正确配置 CORS 响应头
+主要涉及	身份认证、请求校验	浏览器同源策略
+
+特别记住：
+
+CORS 不是 CSRF 的替代防御方案。
+
+即使网站正确配置了 CORS，也仍然可能存在 CSRF 漏洞。
+
+九、Web 安全配置与 HTTP 安全响应头
+最后学习一些实际项目中经常使用的安全响应头。
+9.1 X-Content-Type-Options
+X-Content-Type-Options: nosniff
+
+
+作用：
+
+防止浏览器擅自猜测文件的 MIME 类型。
+
+降低某些内容类型混淆导致的安全风险。
+9.2 X-Frame-Options
+X-Frame-Options: DENY
+
+
+作用：
+
+禁止其他网站通过 iframe 嵌入当前网站。
+
+可以降低点击劫持风险。
+
+常见值：
+值	作用
+DENY	完全禁止嵌入
+SAMEORIGIN	只允许同源页面嵌入
+
+9.3 Strict-Transport-Security（HSTS）
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+
+
+作用：
+
+要求浏览器在有效期内使用 HTTPS 访问网站。
+
+参数解释：
+- max-age=31536000：有效期一年。
+- includeSubDomains：同时应用于子域名。
+注意：只应在 HTTPS 已正确部署、相关子域名也支持 HTTPS 时配置。
+9.4 Content-Security-Policy（CSP）
+Content-Security-Policy: default-src 'self'
+
+
+作用：
+
+限制网页允许加载的资源来源。
+
+例如：
+Content-Security-Policy: script-src 'self'
+
+
+表示脚本资源默认只允许从当前源加载。
+
+CSP 是防御 XSS 的重要纵深防御措施，但需要结合网站实际资源配置，避免误伤正常功能。
+9.5 Referrer-Policy
+Referrer-Policy: strict-origin-when-cross-origin
+
+
+作用：
+
+控制浏览器向其他网站发送 Referer 信息的规则，减少不必要的来源路径信息泄露。
+9.6 常见安全响应头汇总
+响应头	主要防御目标
+X-Content-Type-Options	MIME 类型嗅探
+X-Frame-Options	点击劫持
+Strict-Transport-Security	HTTPS 降级风险
+Content-Security-Policy	XSS 等内容注入风险
+Referrer-Policy	Referer 信息泄露
+Set-Cookie	Cookie 会话安全属性
+
+
+十、综合实验：使用 Kali 检查 Web 安全配置
+现在使用你熟悉的 Kali Linux，对 DVWA 进行安全配置检查。
+实验1：查看 HTTP 响应头
+curl -I http://192.168.79.22:8080/
+
+
+参数：
+参数	含义
+-I	只获取响应头
+-i	同时显示响应头和响应内容
+-H	自定义 HTTP 请求头
+-X	指定 HTTP 请求方法
+
+实验2：检查 Cookie 安全属性
+curl -i http://192.168.79.22:8080/login.php
+
+
+观察服务器是否返回：
+Set-Cookie: PHPSESSID=xxxx; HttpOnly; SameSite=Lax
+
+
+检查以下属性：
+- HttpOnly：阻止 JavaScript 直接读取 Cookie。
+- Secure：只通过 HTTPS 发送 Cookie。
+- SameSite：限制跨站请求携带 Cookie。
+注意：DVWA 是故意设计的漏洞环境，不一定配置了这些安全属性。
+实验3：检查 CORS 配置
+curl -i -H "Origin: http://evil.example.com" http://192.168.79.22:8080/
+
+
+查看是否返回：
+Access-Control-Allow-Origin:
+
+
+实验4：检查 OPTIONS 请求
+curl -i -X OPTIONS http://192.168.79.22:8080/
+
+
+观察服务器对 OPTIONS 请求的响应。
+实验5：使用 Nmap 检查 Web 服务
+nmap -sV -p 8080 192.168.79.22
+
+
+检查：
+- 8080 端口是否开放。
+- Web 服务识别结果。
+- 服务版本信息。
+
+十一、本节课知识总结
+本节需要掌握的知识
+01
+CSRF
+
+理解攻击原理、Cookie 自动携带机制、CSRF Token 防御。
+
+02
+SameSite Cookie
+
+掌握 Strict、Lax、None 三种模式。
+
+03
+CORS
+
+理解同源策略、Origin、跨域响应头。
+
+04
+OPTIONS 预检请求
+
+掌握 Access-Control-Allow-Origin、Methods、Headers。
+
+05
+HTTP 安全响应头
+
+掌握 CSP、HSTS、X-Frame-Options、HttpOnly 等。
+
+十二、本节课练习题
+课后测试
+6/6 已完成
+
+1. CSRF 攻击主要利用了什么机制？
+
+A. 服务器自动执行 JavaScript
+
+B. 浏览器自动携带符合条件的身份凭证
+
+C. 攻击者直接读取服务器数据库
+
+D. 攻击者必须知道用户密码
+
+回答正确
+正确答案：B
+
+CSRF 利用浏览器自动携带 Cookie 等身份凭证的机制。
+
+
+
+2. CSRF Token 的主要作用是什么？
+
+A. 加密 HTTP 响应
+
+B. 验证请求是否具有有效的防伪造令牌
+
+C. 隐藏服务器 IP
+
+D. 阻止所有跨域请求
+
+回答正确
+正确答案：B
+
+服务器验证 Token，确保请求具有与当前会话关联的有效令牌。
+
+
+
+3. 判断两个 URL 是否同源，需要比较什么？
+
+A. 域名和路径
+
+B. 协议、域名、端口
+
+C. IP 和 MAC 地址
+
+D. Cookie 和 Session
+
+回答正确
+正确答案：B
+
+协议、主机名和端口必须全部相同。
+
+
+
+4. 哪个 HTTP 方法常用于 CORS 预检请求？
+
+A. GET
+
+B. POST
+
+C. OPTIONS
+
+D. DELETE
+
+回答正确
+正确答案：C
+
+浏览器使用 OPTIONS 预检请求询问服务器跨域访问权限。
+
+
+
+5. SameSite=None 通常还必须设置哪个属性？
+
+A. HttpOnly
+
+B. Secure
+
+C. Domain
+
+D. Path
+
+回答正确
+正确答案：B
+
+现代浏览器要求 SameSite=None 的 Cookie 同时设置 Secure。
+
+
+
+6. CORS 能否完全防止 CSRF？
+
+A. 能
+
+B. 不能
+
+C. 只有 GET 请求可以
+
+D. 只有 POST 请求可以
+
+回答正确
+正确答案：B
+
+CORS 主要控制浏览器跨域响应读取权限，不是 CSRF 的替代防御机制。
+
+
+6 / 6 分
+重新答题
+
+下一课安排：
+
+第27课：文件包含漏洞与命令注入
+- LFI / RFI 本地与远程文件包含
+- PHP 文件包含漏洞
+- Linux 命令注入
+- DVWA 命令注入实战
+- Burp Suite 请求分析与漏洞修复
+这节课建议你重点动手做第二部分的 DVWA CSRF 实验，以及第十部分的 Kali HTTP 响应头检查。不要只记概念，要能从 Burp 请求中识别漏洞。

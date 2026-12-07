@@ -1,0 +1,676 @@
+第31课：内网环境与网络拓扑分析
+网络安全实战课程
+ 第31 / 60课
+
+
+本节课开始进入内网渗透测试阶段。
+
+前面我们学习了 SQL 注入、XSS、SSRF、命令注入、JWT、API 安全等 Web 漏洞。从这一课开始，我们把视角从单个 Web 应用扩展到整个网络环境。
+
+假设你已经通过某个漏洞获得了一台服务器的访问权限，接下来应该做什么？
+
+你需要搞清楚：
+1. 当前服务器所在的网段是什么？
+2. 内网里面有多少台主机？
+3. 哪些主机开放了 SSH、HTTP、MySQL 等服务？
+4. 哪些机器是 Linux，哪些是 Windows？
+5. 有没有不同的内网网段？
+6. 哪些机器可以互相访问？
+7. 网络边界在哪里？有没有防火墙隔离？
+这就是内网环境与网络拓扑分析的核心内容。
+
+一、认识内网网络拓扑
+1. 什么是网络拓扑？
+网络拓扑就是网络中各种设备之间的连接关系。
+
+例如，一个企业内部网络可能是这样的：
+
+
+
+
+假设某企业网络结构如下：
+                    Internet
+                       |
+                   [路由器]
+                       |
+                   [防火墙]
+                       |
+                   [核心交换机]
+                       |
+          +------------+------------+
+          |            |            |
+       办公网        服务器区       数据库区
+     192.168.1.0   192.168.2.0   192.168.3.0
+          |            |            |
+       PC-01        Web服务器       MySQL
+       PC-02        API服务器       Redis
+       PC-03        文件服务器     数据库服务器
+
+
+从网络安全角度，我们需要了解：
+- 网络中有哪些设备。
+- 每台设备的 IP 地址。
+- 每台设备开放了哪些端口。
+- 不同网段之间是否可以通信。
+- 防火墙是否限制了访问。
+- 是否存在不应该被访问的服务。
+注意：发现主机不等于获得主机权限，发现端口也不代表端口存在漏洞。
+2. 先了解我们自己的实验环境
+本课程前面配置的实验环境：
+虚拟机	IP 地址	用途
+Kali Linux	192.168.79.20	安全测试机
+Metasploitable 2	192.168.79.21	漏洞靶机
+Ubuntu 16.04	192.168.79.22	DVWA 靶机
+VMware 网关	192.168.79.2	VMnet8 NAT 网关
+Windows 宿主机	192.168.79.1	VMware 虚拟网卡
+
+当前实验网段：
+
+192.168.79.0/24
+
+网络结构大致如下：
+本课程内网实验拓扑
+Windows 宿主机
+
+192.168.79.1
+
+
+VMware VMnet8
+192.168.79.0/24
+NAT 网关：192.168.79.2
+
+
+Kali
+
+192.168.79.20
+测试机
+
+
+Metasploitable
+
+192.168.79.21
+靶机
+
+
+Ubuntu
+
+192.168.79.22
+DVWA
+
+
+
+
+后面所有实验都以这个授权实验网络为主。
+
+二、网段发现与网络信息收集
+这是内网分析的第一步。
+1. 查看 Kali 当前网络配置
+在 Kali 中执行：
+ip addr
+
+
+这个命令查看网卡和 IP 地址。
+
+重点关注：
+eth0
+inet 192.168.79.20/24
+
+
+其中：
+- eth0：网卡名称。
+- 192.168.79.20：当前 IP。
+- /24：子网掩码对应 255.255.255.0。
+再执行：
+ip route
+
+
+可能看到：
+default via 192.168.79.2 dev eth0
+
+192.168.79.0/24 dev eth0
+proto kernel scope link
+src 192.168.79.20
+
+
+这里有几个重要概念：
+内容	含义
+default	默认路由
+192.168.79.2	默认网关
+192.168.79.0/24	当前直连网段
+eth0	数据从哪块网卡出去
+src	默认使用的源 IP
+
+实战意义： 如果进入一台服务器，首先查看 ip addr 和 ip route，可以初步判断服务器处于哪个网络，以及它可能通过哪个网关访问其他网络。
+2. 查看 DNS 配置
+cat /etc/resolv.conf
+
+
+可能看到：
+nameserver 114.114.114.114
+nameserver 8.8.8.8
+
+
+DNS 负责将域名解析为 IP 地址。
+
+如果一台内网服务器配置了内部 DNS，还可能发现企业内部域名解析信息。
+3. 使用 arp-scan 发现局域网主机
+这是本节的重要工具。
+
+先检查是否安装：
+which arp-scan
+
+
+如果没有：
+sudo apt update
+sudo apt install arp-scan -y
+
+
+扫描当前局域网：
+sudo arp-scan -I eth0 192.168.79.0/24
+
+
+参数解释：
+参数	含义
+sudo	需要管理员权限
+-I eth0	指定网卡
+192.168.79.0/24	指定扫描网段
+
+可能发现：
+192.168.79.1     xx:xx:xx:xx:xx:01
+192.168.79.2     xx:xx:xx:xx:xx:02
+192.168.79.20    xx:xx:xx:xx:xx:20
+192.168.79.21    xx:xx:xx:xx:xx:21
+192.168.79.22    xx:xx:xx:xx:xx:22
+
+
+这说明局域网中发现了多个设备。
+
+注意：
+
+ARP 扫描主要适用于同一二层网络，不能直接跨越路由器发现其他网段的设备。
+4. 使用 Nmap 发现存活主机
+Nmap 是后续课程中非常重要的工具。
+
+执行：
+sudo nmap -sn 192.168.79.0/24
+
+
+可能看到：
+Nmap scan report for 192.168.79.1
+Host is up
+
+Nmap scan report for 192.168.79.2
+Host is up
+
+Nmap scan report for 192.168.79.20
+Host is up
+
+Nmap scan report for 192.168.79.21
+Host is up
+
+Nmap scan report for 192.168.79.22
+Host is up
+
+
+参数解释：
+- nmap：网络扫描工具。
+- -sn：只进行主机发现，不进行常规端口扫描。
+- 192.168.79.0/24：扫描整个指定网段。
+这里要理解：
+
+-sn 不是端口扫描，而是判断哪些主机可能存活。
+
+如果目标主机禁用了 ICMP，或者防火墙过滤了探测包，Nmap 也可能无法发现它。因此，扫描结果不一定等于网络中的全部设备。
+
+三、网络资产盘点
+发现主机之后，就需要进一步了解每台主机提供什么服务。
+
+这一步叫做资产盘点。
+1. 扫描指定主机的开放端口
+先扫描 Ubuntu 靶机：
+sudo nmap -sT 192.168.79.22
+
+
+可能出现：
+PORT     STATE SERVICE
+
+22/tcp   open  ssh
+80/tcp   open  http
+3306/tcp open  mysql
+
+
+这意味着：
+端口	服务	常见用途
+22	SSH	Linux 远程管理
+80	HTTP	Web 服务
+3306	MySQL	数据库
+
+注意：这里只是示例输出，实际结果以你的 Ubuntu 靶机为准。
+2. 扫描指定端口
+例如只检查 SSH、HTTP、HTTPS、MySQL：
+sudo nmap -p 22,80,443,3306 192.168.79.22
+
+
+如果只想检查 Web 服务：
+sudo nmap -p 80,8080,443 192.168.79.22
+
+
+这在实际渗透测试中非常常见。
+3. 服务版本识别
+进一步执行：
+sudo nmap -sV 192.168.79.22
+
+
+参数：
+
+-sV：尝试识别开放端口上的服务及版本。
+
+例如：
+PORT     STATE SERVICE VERSION
+
+22/tcp   open  ssh     OpenSSH 7.2p2
+80/tcp   open  http    Apache httpd 2.4.x
+3306/tcp open  mysql   MySQL 5.7.x
+
+
+为什么要识别版本？
+
+因为不同版本可能存在不同的安全问题。
+
+例如：
+- 老版本 Apache 可能存在已知漏洞。
+- 老版本 OpenSSH 可能存在安全缺陷。
+- 数据库可能使用了存在漏洞的版本。
+- 某些服务可能使用了默认配置。
+但要注意，版本信息只能作为漏洞排查线索，不能仅凭版本号就断定目标一定存在漏洞。
+4. 操作系统识别
+执行：
+sudo nmap -O 192.168.79.22
+
+
+参数：
+
+-O：尝试识别目标操作系统。
+
+可能得到：
+Running: Linux 3.X|4.X
+OS details: Linux ...
+
+
+注意：
+
+操作系统识别依赖网络协议栈特征，结果可能不准确。
+5. 综合资产扫描
+在授权的实验网段内，可以使用：
+sudo nmap -sV -O 192.168.79.21
+
+
+这条命令综合完成：
+- 端口扫描。
+- 服务识别。
+- 操作系统猜测。
+如果想把结果保存下来：
+sudo nmap -sV -O -oN ubuntu_scan.txt 192.168.79.22
+
+
+参数：
+
+-oN：将扫描结果保存为普通文本文件。
+
+查看：
+cat ubuntu_scan.txt
+
+
+
+四、内网网络拓扑分析
+前面我们已经发现了主机，也知道了主机开放的服务。
+
+接下来要研究网络之间的连接关系。
+1. 使用 traceroute 分析网络路径
+安装：
+sudo apt install traceroute -y
+
+
+执行：
+traceroute 192.168.79.22
+
+
+它的作用是分析数据包到达目标主机经过的路由节点。
+
+例如：
+traceroute to 192.168.79.22
+
+1  192.168.79.22  0.5 ms
+
+
+因为 Kali 和 Ubuntu 位于同一个局域网，所以通常直接到达目标。
+
+如果目标处于其他网段，可能会看到多个路由节点。
+2. 使用 tracepath
+也可以使用：
+tracepath 192.168.79.22
+
+
+它同样可以用于分析网络路径，并能提供路径 MTU 等信息。
+3. 查看 ARP 邻居表
+执行：
+ip neigh
+
+
+可能看到：
+192.168.79.1 dev eth0 lladdr xx:xx:xx:xx:xx:01 REACHABLE
+192.168.79.2 dev eth0 lladdr xx:xx:xx:xx:xx:02 REACHABLE
+192.168.79.21 dev eth0 lladdr xx:xx:xx:xx:xx:21 STALE
+192.168.79.22 dev eth0 lladdr xx:xx:xx:xx:xx:22 REACHABLE
+
+
+这是什么？
+
+ARP 邻居表保存了 IP 地址和 MAC 地址之间的映射信息。
+
+状态含义：
+状态	含义
+REACHABLE	最近确认可达
+STALE	缓存记录存在，但需要重新确认
+DELAY	正在等待重新确认
+FAILED	邻居解析失败
+
+注意：这里只能看到本机已经学习到的邻居信息，不是完整的网络资产清单。
+
+五、网络边界与安全隔离分析
+这一部分非常重要。
+
+假设一个企业有三个网络：
+办公网：192.168.1.0/24
+
+服务器区：192.168.2.0/24
+
+数据库区：192.168.3.0/24
+
+
+企业通常不会允许所有网段随意互相访问。
+
+例如：
+来源	目标	是否允许
+办公网	Web服务器	允许
+办公网	数据库服务器	禁止
+Web服务器	数据库服务器	允许指定端口
+Internet	数据库服务器	禁止
+
+这就是网络边界控制。
+1. 什么是网络边界？
+网络边界是不同安全区域之间的访问控制边界。
+
+常见设备：
+
+
+
+
+
+
+
+
+
+
+防火墙
+
+控制不同网络之间的访问。
+
+
+
+
+
+
+
+
+
+
+
+路由器
+
+负责不同网络之间的数据转发。
+
+
+
+
+
+
+
+
+
+
+
+IDS / IPS
+
+检测或阻断可疑网络流量。
+
+
+
+
+
+
+
+
+
+
+
+VLAN
+
+将网络划分成不同逻辑区域。
+
+
+2. 检查 Kali 到其他主机的连通性
+例如：
+ping -c 4 192.168.79.22
+
+
+参数：
+- -c 4：发送 4 个 ICMP 请求。
+- 192.168.79.22：目标 IP。
+如果正常，可能看到：
+64 bytes from 192.168.79.22
+64 bytes from 192.168.79.22
+64 bytes from 192.168.79.22
+64 bytes from 192.168.79.22
+
+
+如果 ping 不通，不代表目标主机一定离线，也可能是防火墙禁止 ICMP。
+3. 检查指定 TCP 端口是否能够访问
+例如检查 Ubuntu 的 SSH：
+nc -nvz 192.168.79.22 22
+
+
+检查 Web 服务：
+nc -nvz 192.168.79.22 8080
+
+
+可能看到：
+Connection to 192.168.79.22 8080 port [tcp/*] succeeded!
+
+
+说明 TCP 连接成功。
+
+如果显示：
+Connection refused
+
+
+通常意味着目标主动拒绝连接，可能没有服务监听该端口。
+
+如果超时，则可能是网络丢包、防火墙过滤或目标没有响应等原因。
+4. 认识 NAT 网络边界
+你的 VMware 使用的是 VMnet8 NAT 网络。
+
+大致结构：
+Kali 192.168.79.20
+        |
+Ubuntu 192.168.79.22
+        |
+      VMnet8
+        |
+VMware NAT 网关 192.168.79.2
+        |
+     Windows
+        |
+      Internet
+
+
+这里需要理解：
+- VMnet8 内的虚拟机通常可以通过虚拟网络互相通信。
+- NAT 允许虚拟机通过宿主机访问外部网络。
+- 外部网络通常不能直接主动连接 NAT 内部的虚拟机。
+- NAT 和防火墙是不同的概念，NAT 本身不能完全代替防火墙。
+
+六、综合实战：编写内网资产盘点脚本
+前面我们学习了很多命令，现在把它们组合起来。
+
+目标：编写一个 Python 脚本，自动完成：
+1. 扫描指定网段的存活主机。
+2. 识别开放端口。
+3. 识别服务版本。
+4. 将扫描结果保存到文件。
+本节使用 Kali 现有 Python 虚拟环境。
+1. 创建实验目录
+mkdir -p ~/python-security/lesson31
+cd ~/python-security/lesson31
+
+
+激活虚拟环境：
+source ~/python-security/venv/bin/activate
+
+
+检查 Nmap：
+nmap --version
+
+
+如果没有：
+sudo apt install nmap -y
+
+
+2. 编写 Python 程序
+创建：
+nano network_inventory.py
+
+
+输入完整代码：
+        service = (            service_match.group(1)            if service_match else "unknown"        )        version = (            version_match.group(1)            if version_match else "unknown"        )        asset["ports"].append({            "port": int(port),            "service": service,            "version": version        })    return assetdef main():    hosts = discover_hosts()    for ip in hosts:        asset = scan_host(ip)        assets.append(asset)    # 保存 JSON 文件    filename = "network_assets.json"    with open(filename, "w", encoding="utf-8") as f:        json.dump(            assets,            f,            ensure_ascii=False,            indent=4        )    print("\n[+] 扫描完成")    print(f"[+] 资产数量：{len(assets)}")    print(f"[+] 结果保存：{filename}")if __name__ == "__main__":    main()
+
+
+
+3. 运行程序
+因为 Nmap 需要进行网络探测，使用 sudo：
+sudo /home/kali/python-security/venv/bin/python network_inventory.py
+
+
+注意：这是一个教学版资产盘点脚本。它对发现的每台主机执行 Nmap 默认 TCP 端口扫描和服务识别，运行时间取决于网络和主机响应情况。
+4. 查看结果
+cat network_assets.json
+
+
+结果结构类似：
+[
+    {
+        "ip": "192.168.79.22",
+        "ports": [
+            {
+                "port": 22,
+                "service": "ssh",
+                "version": "OpenSSH"
+            },
+            {
+                "port": 80,
+                "service": "http",
+                "version": "Apache"
+            }
+        ]
+    }
+]
+
+
+这样就完成了一个简单的自动化内网资产盘点工具。
+
+七、本节必须掌握的 Kali 工具
+这些工具后续还会反复使用。
+工具	主要用途	本节命令
+ip	网络配置和路由	ip addr
+arp-scan	局域网主机发现	arp-scan
+Nmap	主机、端口、服务扫描	nmap
+traceroute	路由路径分析	traceroute
+nc	TCP 端口连通性测试	nc
+ping	ICMP 连通性测试	ping
+
+这几款工具需要熟练掌握，尤其是 Nmap。
+
+后面会专门安排 Nmap 的深入实战课程，包括扫描参数、扫描策略、服务识别、脚本扫描、结果分析等。
+
+八、本节实验作业
+下面直接使用你现有的 Kali、Metasploitable 2 和 Ubuntu DVWA 环境。
+第31课实验进度
+0/8 已完成
+
+
+
+[ ] 1. 查看 Kali 网卡、IP 和默认路由
+
+ip addr && ip route
+
+
+[ ] 2. 使用 arp-scan 扫描 192.168.79.0/24
+
+sudo arp-scan -I eth0 192.168.79.0/24
+
+
+[ ] 3. 使用 Nmap 发现存活主机
+
+sudo nmap -sn 192.168.79.0/24
+
+
+[ ] 4. 扫描 Metasploitable 的开放端口
+
+sudo nmap -sV 192.168.79.21
+
+
+[ ] 5. 扫描 Ubuntu DVWA 的 22、80、8080 端口
+
+sudo nmap -p 22,80,8080 192.168.79.22
+
+
+[ ] 6. 检查 Kali 到 Ubuntu 的路由路径
+
+traceroute 192.168.79.22
+
+
+[ ] 7. 检查 Ubuntu 的 8080 端口
+
+nc -nvz 192.168.79.22 8080
+
+
+[ ] 8. 运行 Python 内网资产盘点脚本
+
+sudo /home/kali/python-security/venv/bin/python network_inventory.py
+
+
+
+九、本节知识总结
+本节课主要学习了三个核心方向：
+学习方向	核心技术
+网段发现	ARP、Nmap、ICMP
+资产盘点	端口扫描、服务识别、操作系统识别
+网络边界	路由分析、NAT、防火墙、VLAN
+
+最后强调一个非常重要的实战思路：
+
+内网安全测试不是一上来就攻击服务器，而是先搞清楚网络里有什么、设备之间如何通信、哪些区域存在访问限制。
+
+下一课建议进入：
+
+第32课：Nmap 深度扫描与漏洞检测实战
+
+专门深入学习 Nmap，包括：
+- TCP Connect、SYN 扫描。
+- TCP、UDP 端口扫描。
+- 常见扫描参数。
+- 服务版本识别。
+- 操作系统识别。
+- NSE 脚本使用。
+- 漏洞检测与结果分析。
+这节课会比今天更深入地讲解 Kali 中最重要的网络扫描工具。

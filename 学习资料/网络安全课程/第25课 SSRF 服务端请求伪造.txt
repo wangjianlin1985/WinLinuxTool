@@ -1,0 +1,279 @@
+第25课 SSRF 服务端请求伪造
+学习内容： SSRF 原理、内网访问风险、云环境元数据保护、漏洞检测与防御。
+
+
+
+
+
+
+
+
+labs.detectify.com
+
+
+一、什么是 SSRF？
+SSRF 全称是 Server-Side Request Forgery，中文叫做服务端请求伪造。
+
+简单理解：
+
+攻击者想访问一个服务器本来可以访问、但攻击者自己无法直接访问的地址，于是诱导服务器替自己发送 HTTP 请求。
+
+举个例子：
+
+假设你的 Ubuntu 靶机是：
+- Ubuntu：192.168.79.22
+- DVWA：http://192.168.79.22:8080
+- Kali：192.168.79.20
+Ubuntu 服务器可以访问自己的内部管理服务：
+
+http://127.0.0.1:8080/admin
+
+但外部攻击者可能无法直接访问这个内部接口。
+
+如果 DVWA 有一个功能，允许用户输入 URL，然后服务器帮用户抓取网页，那么就可能出现 SSRF。
+正常请求
+Kali 攻击者
+
+192.168.79.20
+
+请求公开网页
+Ubuntu Web 服务器
+
+192.168.79.22
+
+
+SSRF 请求
+Kali 攻击者
+
+提交一个 URL
+Ubuntu Web 服务器
+
+代替攻击者发送请求
+
+访问服务器内部资源
+内部管理接口 / 内网服务
+访问控制风险
+
+
+二、SSRF 漏洞是怎么产生的？
+假设网站有一个图片加载功能：
+
+用户输入：
+http://example.com/image.jpg
+
+
+后端 Python 代码：
+import requestsfrom flask import Flask, requestapp = Flask(__name__)@app.route("/fetch")def fetch():    url = request.args.get("url")    response = requests.get(url, timeout=5)    return response.textapp.run(host="0.0.0.0", port=5000)
+
+
+
+这里存在什么问题？
+
+网站直接使用用户提交的 URL：
+response = requests.get(url, timeout=5)
+
+
+
+没有检查用户输入的地址。
+
+用户可以提交正常网站，也可能诱导服务器访问不应该访问的内部资源。
+
+核心漏洞原因：服务器信任了用户提供的 URL。
+三、SSRF 常见攻击目标
+1. 访问本机回环地址
+http://127.0.0.1/
+http://localhost/
+
+
+127.0.0.1 是什么？
+
+它是本机回环地址，服务器访问它实际上是在访问自己。
+2. 访问内网 IP
+常见内网地址：
+网段	用途
+10.0.0.0/8	私有网络
+172.16.0.0/12	私有网络
+192.168.0.0/16	私有网络
+
+例如：
+http://192.168.79.1/
+http://192.168.79.10/
+http://192.168.79.20/
+
+
+这些地址可能对应宿主机、其他虚拟机或者内部管理服务。
+
+注意：是否能够访问，取决于服务器网络路由、防火墙和服务监听情况。
+3. 访问云服务器元数据
+这是 SSRF 非常重要的攻击场景。
+
+云平台通常会提供一个元数据服务，让云服务器获取自身信息。
+
+例如 AWS EC2 的元数据地址：
+http://169.254.169.254/
+
+
+元数据服务可能提供：
+- 云服务器实例信息
+- 网络配置信息
+- IAM 角色信息
+- 临时访问凭证（取决于配置和访问方式）
+如果存在 SSRF，且元数据服务没有做好访问限制，就可能导致云凭证泄露。
+重点风险
+云环境中的 SSRF 可能进一步造成云资源被非法访问，因此必须保护元数据服务。
+四、实战一：搭建 SSRF 漏洞演示环境
+我们使用你现有的 Kali 和 Ubuntu 环境，不需要另外安装复杂的靶场。
+
+实验拓扑：
+虚拟机	IP	用途
+Kali Linux	192.168.79.20	测试客户端
+Ubuntu 16.04	192.168.79.22	SSRF 演示服务器
+
+在 Ubuntu 上创建一个专门用于本地实验的 SSRF 演示程序。
+
+第1步：安装 Flask 和 Requests
+apt update
+apt install python3-pip -y
+pip3 install flask requests
+
+
+第2步：创建实验目录
+mkdir -p /root/ssrf-lab
+cd /root/ssrf-lab
+
+
+第3步：创建内部模拟服务
+
+创建 internal.py：
+from flask import Flaskapp = Flask(__name__)@app.route("/")def index():    return "Internal Service OK"@app.route("/admin")def admin():    return "Internal Admin Page - SSRF Lab"app.run(host="127.0.0.1", port=9000)
+
+
+
+运行：
+python3 internal.py
+
+
+这个服务只监听本机的 127.0.0.1:9000，外部 Kali 不能直接通过网络访问它。
+
+第4步：创建存在 SSRF 漏洞的 Web 服务
+
+再开一个 Ubuntu 终端，创建 ssrf.py：
+import requestsfrom flask import Flask, requestapp = Flask(__name__)@app.route("/")def index():    return "SSRF Lab - /fetch?url=..."@app.route("/fetch")def fetch():    url = request.args.get("url", "")    try:        response = requests.get(url, timeout=5)        return response.text    except Exception as e:        return str(e)app.run(host="0.0.0.0", port=5000)
+
+
+
+运行：
+python3 ssrf.py
+
+
+五、实战二：从 Kali 验证 SSRF
+在 Kali 上执行：
+
+第1步：访问普通公开地址（此实验也可以用本地模拟服务替代）
+curl "http://192.168.79.22:5000/fetch?url=http://example.com"
+
+
+第2步：尝试让 Ubuntu 访问自己的内部服务
+curl "http://192.168.79.22:5000/fetch?url=http://127.0.0.1:9000/admin"
+
+
+预期返回：
+Internal Admin Page - SSRF Lab
+
+
+为什么 Kali 不能直接访问这个内部服务，却可以通过 SSRF 获取内容？
+
+因为：
+- Kali 直接访问 127.0.0.1，指向 Kali 自己。
+- Ubuntu 的 Python 程序访问 127.0.0.1，指向 Ubuntu 自己。
+- Flask 程序替用户发起了请求。
+这就是 SSRF 的核心原理！
+六、实战三：使用 Burp Suite 分析 SSRF
+这一部分结合第20课 Burp Suite。
+1. 在 Kali 浏览器中访问 SSRF 演示程序。
+2. 开启 Burp Suite Proxy。
+3. 拦截请求。
+4. 右键选择 Send to Repeater。
+5. 修改 URL 参数。
+6. 点击 Send，观察服务器返回内容。
+例如：
+GET /fetch?url=http://127.0.0.1:9000/admin HTTP/1.1
+Host: 192.168.79.22:5000
+
+
+观察重点：
+- 参数 url 是否可以控制服务器请求目标？
+- 返回内容是否来自内部服务？
+- 修改目标地址后响应是否发生变化？
+- 是否存在访问控制和超时限制？
+这里仅在自己搭建的实验环境中测试。
+七、SSRF 防御方法
+1. URL 白名单
+不允许用户随意指定访问目标。
+
+例如只允许访问：
+api.example.com
+images.example.com
+
+
+不在白名单中的域名直接拒绝。
+2. 禁止访问内网 IP
+对解析后的 IP 地址进行检查，拒绝：
+- 127.0.0.0/8
+- 10.0.0.0/8
+- 172.16.0.0/12
+- 192.168.0.0/16
+- 169.254.0.0/16
+还需要考虑 IPv6、IPv4 映射地址、DNS 解析变化和重定向。
+3. 限制 HTTP 重定向
+有些网站最初访问的是正常域名，但服务器会被引导重定向到内网地址。
+
+所以不能只检查第一次 URL，还要限制或逐跳验证重定向目标。
+4. 云环境元数据保护
+以 AWS 为例，可以启用 IMDSv2，要求通过会话令牌访问实例元数据。
+
+同时应当：
+- 限制应用访问元数据服务的能力。
+- 避免将云凭证暴露给不可信应用。
+- 为 IAM 角色配置最小权限。
+- 使用网络层访问控制。
+5. 网络层隔离
+不要只依赖代码过滤。
+
+应通过防火墙、安全组、网络策略等方式，限制 Web 应用服务器能够访问的内部网段和服务。
+八、实战四：修复 Python SSRF 漏洞
+一个简单的修复方向是使用固定目标白名单，而不是允许任意 URL。
+
+下面是一个教学示例：
+from flask import Flask, requestfrom urllib.parse import urlparseimport requestsapp = Flask(__name__)ALLOWED_HOSTS = {    "example.com"}@app.route("/fetch")def fetch():    url = request.args.get("url", "")    parsed = urlparse(url)    if parsed.scheme != "https":        return "Blocked: HTTPS required", 403    if parsed.hostname not in ALLOWED_HOSTS:        return "Blocked: Host not allowed", 403    try:        response = requests.get(            url,            timeout=5,            allow_redirects=False        )        return response.text    except requests.RequestException:        return "Request failed", 502app.run(host="0.0.0.0", port=5000)
+
+
+
+注意：这是教学示例，不是完整生产级 SSRF 防护。生产环境还需要校验 DNS 解析得到的所有 IP、处理 DNS 重绑定、限制端口、验证重定向，并通过网络出口策略做第二层防护。
+九、本课知识点总结
+知识点	需要掌握的内容
+SSRF	服务端请求伪造原理
+URL 参数	用户输入如何控制服务器请求
+内网访问	回环地址、私有 IP
+云元数据	169.254.169.254 和云凭证风险
+Burp Suite	Repeater 修改 URL 参数
+Python	Requests 发起 HTTP 请求
+漏洞修复	白名单、IP 校验、网络隔离
+
+十、本课课后练习
+实验完成进度
+0/6
+
+
+
+[ ] 成功运行 Ubuntu 内部模拟服务（9000端口）
+[ ] 成功运行 SSRF 演示服务（5000端口）
+[ ] 从 Kali 通过 SSRF 获取内部模拟服务内容
+[ ] 使用 Burp Repeater 修改 url 参数并观察响应
+[ ] 理解 127.0.0.1 在 Kali 和 Ubuntu 中的区别
+[ ] 完成 URL 白名单防护代码测试
+下一课预告：
+
+第26课：文件包含漏洞（LFI/RFI）
+
+学习本地文件包含、远程文件包含、路径控制、PHP 文件读取风险与漏洞防御。

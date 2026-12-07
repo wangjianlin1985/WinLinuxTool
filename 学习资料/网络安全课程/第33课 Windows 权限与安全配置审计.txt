@@ -1,0 +1,474 @@
+第33课：Windows 权限与安全配置审计
+课程内容：本地权限、服务权限、配置缺陷
+一、本节课学习目标
+这一课我们不再只学习 Windows 命令，而是站在安全审计人员的角度，检查一台 Windows 主机是否存在权限配置问题。
+
+重点掌握：
+1. Windows 用户、用户组和访问控制权限。
+2. NTFS 文件与目录权限审计。
+3. Windows 服务权限与错误配置。
+4. UAC、注册表、安全策略配置审计。
+5. 利用 PowerShell 编写自动化安全审计脚本。
+6. 识别普通用户可能利用的本地权限提升风险。
+二、实验环境
+本节使用你现有的 Windows 11 虚拟机或宿主机。
+环境	用途
+Windows 11	被审计主机
+PowerShell	权限审计工具
+Kali Linux	辅助验证网络与远程访问
+Windows Administrator	管理员审计账户
+普通 Windows 用户	验证普通用户权限
+
+建议同时准备一个普通用户账户，用于对比管理员与普通用户的权限差异。
+
+三、Windows 用户和用户组审计
+3.1 查看当前登录用户
+打开 PowerShell：
+whoami
+
+
+查看当前用户的详细身份信息：
+whoami /all
+
+
+重点关注：
+- 用户 SID：用户的唯一安全标识符。
+- 用户组：当前账户属于哪些组。
+- 特权：当前进程拥有的系统权限。
+- 完整性级别：当前进程的安全等级。
+特别注意：
+
+Administrators 组成员不代表当前进程一定正在以管理员权限运行。
+
+Windows 有 UAC 机制，管理员账户启动普通程序时，通常使用经过过滤的访问令牌。
+3.2 查看本地用户
+net user
+
+
+查看 Administrator 账户：
+net user Administrator
+
+
+查看当前计算机的本地用户：
+Get-LocalUser
+
+
+查看详细信息：
+Get-LocalUser | Format-Table Name,Enabled,LastLogon,PasswordRequired
+
+
+3.3 查看本地用户组
+net localgroup
+
+
+查看管理员组成员：
+net localgroup Administrators
+
+
+PowerShell 方式：
+Get-LocalGroupMember Administrators
+
+
+重点检查：
+- 是否存在不应该拥有管理员权限的用户。
+- 是否有长期不用的账户。
+- 是否存在未知账户。
+- 普通业务账户是否被错误加入管理员组。
+3.4 创建实验普通用户
+在管理员 PowerShell 中执行：
+$Password = Read-Host "输入实验用户密码" -AsSecureString
+
+New-LocalUser -Name "audit_user" `
+  -Password $Password `
+  -FullName "Security Audit User"
+
+Add-LocalGroupMember -Group "Users" -Member "audit_user"
+
+
+验证：
+Get-LocalGroupMember Users
+
+
+现在就有了一个普通用户，可以用来测试权限边界。
+
+四、NTFS 文件和目录权限审计
+这是本节最重要的内容之一。
+
+Windows 文件系统使用 NTFS ACL（访问控制列表）控制谁能访问文件。
+4.1 理解六种常见权限
+权限	含义
+FullControl	完全控制
+Modify	修改文件
+ReadAndExecute	读取和执行
+Read	读取
+Write	写入
+Delete	删除
+
+举个例子：
+
+假设有一个目录：
+C:\Company\App\
+
+
+如果普通用户拥有该目录的 Modify 权限，就可能修改其中的程序、配置文件或其他业务数据。
+
+如果这个目录存放的是高权限服务使用的可执行文件，就可能产生严重的权限提升风险。
+
+注意：可写目录本身不一定是漏洞，必须结合服务运行身份、文件加载方式和实际执行路径判断。
+4.2 查看目录权限
+执行：
+icacls C:\Windows\System32
+
+
+查看实验目录：
+New-Item -ItemType Directory -Path C:\AuditLab -Force
+
+
+查看 ACL：
+icacls C:\AuditLab
+
+
+4.3 创建一个权限配置错误的实验目录
+创建实验目录：
+New-Item -ItemType Directory -Path C:\AuditLab\Unsafe -Force
+
+
+给普通实验用户授予修改权限：
+icacls C:\AuditLab\Unsafe /grant "audit_user:(OI)(CI)M"
+
+
+参数解释：
+参数	含义
+OI	文件继承该权限
+CI	子目录继承该权限
+M	Modify，修改权限
+/grant	授予权限
+
+查看结果：
+icacls C:\AuditLab\Unsafe
+
+
+现在切换到 audit_user 账户：
+runas /user:.\audit_user powershell.exe
+
+
+在新窗口中执行：
+"普通用户写入测试" | Out-File C:\AuditLab\Unsafe\test.txt
+
+
+如果成功，说明普通用户确实拥有该目录的写入权限。
+
+这就是权限审计的基本思路：
+
+先检查 ACL，再使用对应身份验证实际访问结果。
+4.4 如何修复错误权限
+如果确认普通用户不应该拥有修改权限：
+icacls C:\AuditLab\Unsafe /remove:g audit_user
+
+
+再次验证：
+icacls C:\AuditLab\Unsafe
+
+
+
+五、Windows 服务权限审计
+这一部分和本地权限提升密切相关。
+
+Windows 服务可能以以下账户运行：
+- LocalSystem
+- LocalService
+- NetworkService
+- 指定的本地用户
+- 域用户
+其中 LocalSystem 具有非常高的本机权限。
+5.1 查看所有 Windows 服务
+Get-Service
+
+
+查看服务名称、状态：
+Get-CimInstance Win32_Service |
+  Select-Object Name,DisplayName,State,StartMode,StartName
+
+
+重点关注：
+字段	含义
+Name	服务名称
+State	当前状态
+StartMode	启动方式
+StartName	服务运行账户
+
+5.2 筛选 SYSTEM 权限服务
+Get-CimInstance Win32_Service |
+  Where-Object {$_.StartName -match "LocalSystem"} |
+  Select-Object Name,State,StartMode,StartName
+
+
+为什么要检查？
+
+假设一个服务以 SYSTEM 身份运行，但它使用的配置文件或程序目录允许普通用户修改，就可能出现权限提升风险。
+5.3 查看服务详细配置
+选择一个服务，例如 Spooler：
+sc.exe qc Spooler
+
+
+查看服务状态：
+sc.exe query Spooler
+
+
+查看服务注册表配置：
+Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Spooler"
+
+
+重点检查：
+- 服务可执行文件路径。
+- 服务运行账户。
+- 服务启动类型。
+- 服务配置权限。
+- 服务程序所在目录的 ACL。
+5.4 检查服务可执行文件路径
+$services = Get-CimInstance Win32_Service
+
+foreach ($service in $services) {
+    [PSCustomObject]@{
+        Name        = $service.Name
+        Account     = $service.StartName
+        Path        = $service.PathName
+        State       = $service.State
+    }
+} | Format-Table -AutoSize
+
+
+实际审计中，还要检查路径对应文件和父目录的 ACL。
+
+例如：
+icacls "C:\Windows\System32\spoolsv.exe"
+
+
+不能只看服务是否以 SYSTEM 运行，还要检查普通用户能不能修改服务程序、配置文件或相关目录。
+
+六、Windows 服务权限提升原理
+这是一个非常重要的安全知识点。
+
+假设存在这样的配置：
+高权限服务
+运行账户
+SYSTEM
+
+
+服务程序目录
+
+C:\Company\Service\
+目录写入权限
+普通用户可修改
+
+
+安全问题
+
+如果服务启动时加载了普通用户能够篡改的程序或配置，就可能让高权限服务执行非预期内容。
+
+这种情况称为不安全的服务文件权限配置。
+
+另外还有一种情况：
+
+服务本身的配置权限允许普通用户修改，例如修改服务的可执行文件路径或启动参数。
+
+这类问题称为不安全的服务配置权限。
+
+两者不要混淆：
+- 文件权限错误：程序或配置文件可以被篡改。
+- 服务配置权限错误：服务自身的配置可以被未授权修改。
+审计时应分别检查。
+
+七、Windows 注册表权限审计
+注册表也有 ACL。
+
+如果普通用户可以修改高权限程序读取的注册表配置，就可能产生安全风险。
+7.1 查看注册表
+reg query "HKLM\SOFTWARE"
+
+
+查看服务注册表：
+reg query "HKLM\SYSTEM\CurrentControlSet\Services"
+
+
+7.2 查看某个注册表项的权限
+$path = "HKLM:\SYSTEM\CurrentControlSet\Services\Spooler"
+
+(Get-Acl $path).Access |
+  Format-Table IdentityReference,RegistryRights,AccessControlType
+
+
+重点关注：
+- 普通用户是否拥有 SetValue。
+- 是否拥有 CreateSubKey。
+- 是否存在不必要的 FullControl。
+- 是否存在异常的继承权限。
+7.3 检查注册表启动项
+Get-CimInstance Win32_StartupCommand |
+  Select-Object Name,Command,Location,User
+
+
+重点检查未知启动程序、异常路径和权限过大的启动项。
+
+八、UAC 与 Windows 安全配置审计
+UAC（用户账户控制）用于限制程序未经授权获取管理员权限。
+8.1 查看 UAC 配置
+Get-ItemProperty `
+  "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+
+
+重点参数：
+参数	含义
+EnableLUA	是否启用 UAC
+ConsentPromptBehaviorAdmin	管理员提权提示策略
+PromptOnSecureDesktop	是否在安全桌面显示提示
+
+常见配置：
+- EnableLUA = 1：启用 UAC。
+- EnableLUA = 0：关闭 UAC。
+注意：不同的 ConsentPromptBehaviorAdmin 数值代表不同提示策略，不能简单地认为数值越大就一定越安全。
+8.2 查看 Windows 防火墙
+Get-NetFirewallProfile
+
+
+检查三个配置文件：
+- Domain
+- Private
+- Public
+查看防火墙规则：
+Get-NetFirewallRule |
+  Select-Object DisplayName,Enabled,Direction,Action
+
+
+8.3 查看 Windows Defender
+Get-MpComputerStatus
+
+
+查看实时防护：
+Get-MpPreference |
+  Select-Object DisableRealtimeMonitoring
+
+
+重点检查实时防护是否被关闭、病毒库是否更新，以及是否存在不合理的排除项。
+
+九、实战：编写 Windows 权限审计脚本
+现在把前面的知识整合起来。
+
+在 Windows PowerShell 中创建：
+
+C:\AuditLab\windows_audit.ps1
+
+# ==========================================
+# Windows 主机权限与安全配置审计
+# ==========================================
+
+Write-Host "`n========== 1. 当前用户 ==========" -ForegroundColor Cyan
+whoami
+whoami /groups
+
+Write-Host "`n========== 2. 本地管理员 ==========" -ForegroundColor Cyan
+Get-LocalGroupMember -Group "Administrators" |
+    Format-Table Name,ObjectClass,PrincipalSource
+
+Write-Host "`n========== 3. 本地用户 ==========" -ForegroundColor Cyan
+Get-LocalUser |
+    Format-Table Name,Enabled,LastLogon
+
+Write-Host "`n========== 4. 高权限服务 ==========" -ForegroundColor Cyan
+
+$services = Get-CimInstance Win32_Service
+
+$services |
+    Where-Object {
+        $_.StartName -match "LocalSystem"
+    } |
+    Select-Object Name,State,StartMode,StartName,PathName |
+    Format-Table -AutoSize
+
+Write-Host "`n========== 5. 自动启动服务 ==========" -ForegroundColor Cyan
+
+$services |
+    Where-Object {
+        $_.StartMode -eq "Auto"
+    } |
+    Select-Object Name,StartName,PathName |
+    Format-Table -AutoSize
+
+Write-Host "`n========== 6. UAC 配置 ==========" -ForegroundColor Cyan
+
+Get-ItemProperty `
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" |
+    Select-Object EnableLUA,
+                  ConsentPromptBehaviorAdmin,
+                  PromptOnSecureDesktop
+
+Write-Host "`n========== 7. 防火墙状态 ==========" -ForegroundColor Cyan
+
+Get-NetFirewallProfile |
+    Format-Table Name,Enabled,DefaultInboundAction,DefaultOutboundAction
+
+Write-Host "`n========== 8. Defender 状态 ==========" -ForegroundColor Cyan
+
+Get-MpComputerStatus |
+    Select-Object AntivirusEnabled,
+                  RealTimeProtectionEnabled,
+                  AntivirusSignatureLastUpdated
+
+Write-Host "`n========== 审计完成 ==========" -ForegroundColor Green
+    
+
+
+执行：
+Set-ExecutionPolicy -Scope Process Bypass
+C:\AuditLab\windows_audit.ps1
+
+
+这里的 Bypass 仅作用于当前 PowerShell 进程，不会永久修改系统执行策略。
+
+这份脚本是第一版基础审计工具。它负责收集配置，不会自动判定所有配置是否安全，也不会替代人工验证。
+
+十、本节课实验任务
+以下任务建议你实际操作，不要只看命令。
+实验进度
+0/9 已完成
+
+
+
+[ ] 查看当前 Windows 用户的 SID、组和权限令牌
+[ ] 查看本地 Administrators 组成员
+[ ] 创建 audit_user 普通用户
+[ ] 给 C:\AuditLab\Unsafe 授予实验修改权限
+[ ] 切换普通用户验证文件写入权限
+[ ] 查看 SYSTEM 服务及其可执行文件路径
+[ ] 检查 Spooler 服务配置和注册表权限
+[ ] 查看 UAC、防火墙、Defender 状态
+[ ] 运行 windows_audit.ps1 并分析输出
+
+十一、本节课知识总结
+知识点	核心命令
+用户审计	net user
+用户组审计	net localgroup
+用户权限令牌	whoami /all
+NTFS 权限	icacls
+服务审计	sc.exe qc
+服务信息	Get-CimInstance Win32_Service
+注册表 ACL	Get-Acl
+UAC 配置	Get-ItemProperty
+防火墙审计	Get-NetFirewallProfile
+Defender 审计	Get-MpComputerStatus
+
+本节课最重要的思路：
+
+Windows 权限安全不是简单地看谁是管理员，而是要检查：
+1. 谁能修改文件？
+2. 谁能修改目录？
+3. 谁能修改服务配置？
+4. 谁能修改注册表？
+5. 高权限程序会不会加载低权限用户可以控制的内容？
+当低权限用户能够影响高权限进程执行的内容时，就可能出现本地权限提升漏洞。
+
+下一课建议进入：
+
+第34课：Windows 本地权限提升漏洞实战
+
+将学习错误服务权限、弱目录 ACL、计划任务权限、Unquoted Service Path（未加引号的服务路径）等真实安全问题，并在自己的 Windows 实验环境中逐项验证和修复。

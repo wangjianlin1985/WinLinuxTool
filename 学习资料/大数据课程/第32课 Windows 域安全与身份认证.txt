@@ -1,0 +1,424 @@
+第32课：Windows 域安全与身份认证
+Active Directory、Kerberos 安全
+
+本节课我们正式进入 Windows 域环境安全。重点学习企业内网中最重要的身份认证体系：Active Directory（AD）和 Kerberos。
+
+
+
+
+
+
+
+
+github.com
+
+
+一、本节课学习目标
+学完之后，你应该能够：
+1. 理解 Windows 域、域控制器、域用户和域组。
+2. 理解 Active Directory 的组织结构。
+3. 掌握 Kerberos 身份认证的完整过程。
+4. 理解 TGT、TGS、ST 三种重要票据。
+5. 使用 Windows 命令查询域信息和用户信息。
+6. 认识 Kerberoasting、AS-REP Roasting、Pass-the-Ticket 等攻击。
+7. 掌握域环境中的安全防护措施。
+二、Active Directory 到底是什么？
+假设一家企业有 500 台 Windows 电脑、300 名员工。
+
+如果没有域管理，每台电脑都要单独创建用户、设置密码、配置权限。
+
+管理起来非常麻烦。
+
+Active Directory（活动目录，简称 AD）就是微软提供的集中式身份和资源管理系统。
+
+
+
+
+
+
+
+
+medium.com
+
+
+它主要负责：
+- 用户管理：创建员工账号、修改密码、禁用账号。
+- 计算机管理：将电脑加入域。
+- 权限管理：控制用户能够访问哪些资源。
+- 组管理：通过安全组批量分配权限。
+- 身份认证：确认用户是否具有合法身份。
+- 组策略：统一管理 Windows 安全配置。
+1. 域环境中的几个核心概念
+名称	含义
+Domain	域，例如 corp.local
+DC	域控制器，负责域认证
+AD	活动目录数据库和目录服务
+OU	组织单位，用于组织用户和计算机
+User	域用户
+Group	安全组或通讯组
+GPO	组策略对象
+DNS	帮助客户端定位域控制器
+
+举个例子：
+
+企业域名：
+
+corp.local
+
+域控制器：
+
+DC01.corp.local
+
+域用户：
+
+zhangsan@corp.local
+
+域计算机：
+
+PC001.corp.local
+
+这里需要注意：AD 和域控制器不是一回事。AD 是目录服务，DC 是运行 AD 域服务的服务器。
+三、Windows 域和工作组有什么区别？
+
+
+
+
+
+
+
+
+
+
+工作组（Workgroup）
+- 各自管理账号
+- 本地身份认证
+- 缺少统一管理
+
+
+
+
+
+
+
+
+
+
+
+
+域（Domain）
+- 统一管理账号
+- 集中身份认证
+- 统一分配权限
+
+
+
+工作组中，PC001 上的 admin 和 PC002 上的 admin 是两个独立账号。
+
+域环境中，员工可以使用域账号登录不同的域计算机（具体还取决于登录权限和策略）。
+四、Kerberos 身份认证机制
+这是本节课最重要的部分。
+
+Kerberos 是 Windows Active Directory 域环境的核心认证协议之一。
+
+它采用票据（Ticket）机制，而不是每访问一次服务器就重新提交一次密码。
+
+
+
+
+
+
+
+
+learnsecuritymanagement.com
+
+
+1. Kerberos 中的三个重要角色
+角色	作用
+Client	发起认证的客户端
+KDC	密钥分发中心
+Service Server	用户要访问的业务服务器
+
+KDC（Key Distribution Center）通常运行在域控制器上。
+
+KDC 主要包含两个逻辑服务：
+- AS：Authentication Service，认证服务。
+- TGS：Ticket Granting Service，票据授予服务。
+2. Kerberos 认证完整过程
+假设：
+- 用户：zhangsan
+- 域：corp.local
+- 文件服务器：FILE01
+- 域控制器：DC01
+用户想访问：
+
+\\FILE01\share
+
+整个过程分为三个阶段。
+
+第一阶段：AS-REQ / AS-REP
+
+用户登录 Windows 域。
+
+① 客户端向 KDC 的 AS 申请身份认证。
+
+② KDC 验证用户身份。
+
+③ KDC 返回 TGT（Ticket Granting Ticket）。
+
+TGT 就是票据授予票据。
+
+你可以把它理解为一张临时的身份凭证。
+
+第二阶段：TGS-REQ / TGS-REP
+
+用户想访问 FILE01。
+
+① 客户端拿着 TGT 向 KDC 的 TGS 申请访问文件服务器的票据。
+
+② KDC 检查 TGT。
+
+③ KDC 返回服务票据 ST（Service Ticket）。
+
+第三阶段：AP-REQ / AP-REP
+
+① 客户端将服务票据发送给 FILE01。
+
+② FILE01 验证票据。
+
+③ 验证通过后，根据用户权限决定是否允许访问共享文件夹。
+
+注意：认证成功不代表一定有文件访问权限，授权是另外一个环节。
+3. 三种重要票据
+票据	用途
+TGT	向 KDC 申请其他服务票据
+TGS	这里指票据授予服务
+ST	访问具体服务的服务票据
+
+严格来说，TGS 是服务组件名称，不是第三种票据。服务票据通常称为 Service Ticket。
+五、在 Kali 中理解 Kerberos
+你的 Kali 环境可以用来分析 Kerberos 协议。
+
+首先安装相关工具：
+sudo apt update
+sudo apt install -y impacket-scripts krb5-user
+
+
+查看 Kerberos 相关工具：
+impacket-GetUserSPNs -h
+
+
+impacket-GetNPUsers -h
+
+
+这两个工具分别涉及后面要学习的 Kerberoasting 和 AS-REP Roasting。
+
+目前先理解工具用途，不要对非授权域环境执行测试。
+六、Windows 域信息查询实战
+如果你有 Windows 域环境，可以在域内 Windows 客户端执行以下命令。
+1. 查看当前用户
+whoami
+
+
+查看用户所属域：
+echo %USERDOMAIN%
+
+
+查看完整登录身份：
+whoami /upn
+
+
+2. 查看域信息
+echo %LOGONSERVER%
+
+
+查看当前计算机加入的域：
+systeminfo | findstr /B /C:"域"
+
+
+英文系统可以使用：
+systeminfo | findstr /B /C:"Domain"
+
+
+3. 查看域用户
+net user /domain
+
+
+查看指定域用户：
+net user zhangsan /domain
+
+
+4. 查看域组
+net group /domain
+
+
+查看域管理员组成员：
+net group "Domain Admins" /domain
+
+
+5. 查看 Kerberos 票据
+这是非常重要的命令：
+klist
+
+
+可能看到类似：
+Current LogonId is 0:0x123456
+
+Cached Tickets: (2)
+
+Client: zhangsan @ CORP.LOCAL
+Server: krbtgt/CORP.LOCAL @ CORP.LOCAL
+
+Client: zhangsan @ CORP.LOCAL
+Server: cifs/FILE01.corp.local @ CORP.LOCAL
+
+
+其中：
+- krbtgt：对应域 Kerberos 的票据授予服务。
+- cifs/FILE01：对应文件服务器的 CIFS 服务票据。
+查看当前缓存票据就使用 klist，它是后续分析 Kerberos 安全问题的重要工具。
+七、常见 Windows 域攻击技术
+这里开始进入真正的域安全攻防知识。
+
+
+
+
+
+
+
+
+
+
+1. Kerberoasting
+
+攻击者获取域内服务账户的服务票据，尝试离线破解票据加密部分，进而获取服务账户密码。
+
+防御：使用高强度随机密码、合理管理 SPN、优先使用 gMSA。
+
+
+
+
+
+
+
+
+
+
+
+
+
+2. AS-REP Roasting
+
+如果域用户关闭了 Kerberos 预身份验证，攻击者可能在不先完成正常身份认证的情况下获取可用于离线密码猜测的数据。
+
+防御：启用 Kerberos 预身份验证。
+
+
+
+
+
+
+
+
+
+
+
+
+
+3. Pass-the-Ticket（PtT）
+
+攻击者窃取有效 Kerberos 票据，尝试利用票据冒充用户访问服务。
+
+防御：保护 LSASS、限制高权限登录、及时处理可疑票据。
+
+
+
+
+
+
+
+
+
+
+
+
+
+4. Golden Ticket（黄金票据）
+
+在获得域 Kerberos 密钥分发账户 krbtgt 的关键密钥后，攻击者可能伪造 TGT。
+
+防御：保护域控制器、严格限制域管理员权限，发生密钥泄露时按照规范轮换 krbtgt 密码。
+
+
+
+
+
+
+
+
+
+
+
+
+
+5. Silver Ticket（白银票据）
+
+利用特定服务账户密钥伪造面向该服务的服务票据。
+
+防御：保护服务账户凭据，使用强密码，监控服务端异常认证。
+
+
+
+八、域环境安全防护
+企业部署 AD 时，建议重点做好以下工作：
+防护措施	主要目的
+强密码策略	降低密码猜测风险
+MFA	增强身份认证
+禁止不必要的预身份验证例外	防范 AS-REP Roasting
+gMSA	降低服务账户密码管理风险
+最小权限原则	降低账户被攻陷后的影响
+保护域控制器	防止核心身份基础设施被控制
+Windows 安全审计	发现异常登录和权限变化
+分层管理	减少高权限凭据暴露
+
+特别提醒：域管理员账号不要随意登录普通办公电脑，这是企业域安全中非常重要的一条原则。
+九、本节课知识总结
+本节课需要记住的知识点
+- AD：集中管理域用户、计算机和权限。
+- DC：域控制器，提供域服务和认证。
+- KDC：Kerberos 密钥分发中心。
+- AS：负责初始身份认证。
+- TGS：负责发放服务票据。
+- TGT：票据授予票据。
+- ST：具体服务的访问票据。
+- Kerberoasting：针对服务票据的离线密码破解。
+- AS-REP Roasting：针对未启用预身份验证的账户。
+- Golden Ticket：利用 krbtgt 关键密钥伪造 TGT。
+
+十、课后练习
+练习1： Active Directory 和域控制器（DC）有什么区别？
+
+练习2： Kerberos 为什么不需要每次访问文件服务器都重新输入用户密码？
+
+练习3： TGT 和 ST 分别有什么用途？
+
+练习4： klist 命令可以查看什么信息？
+
+练习5： Kerberoasting 和 AS-REP Roasting 的主要区别是什么？
+
+练习6： 为什么企业不应该让域管理员账号随意登录普通办公电脑？
+
+十一、下一课预告
+第33课：Windows 域渗透与横向移动
+
+计划学习：
+- 域内信息收集
+- BloodHound 域关系分析
+- 域用户与权限关系
+- SMB、WMI、WinRM
+- 横向移动原理与检测
+- 域环境安全加固
+
+ Share
+实验环境说明： 你目前已有 Kali（192.168.79.20）、Metasploitable 2（192.168.79.21）和 Ubuntu DVWA（192.168.79.22），但还没有 Windows Server 域控制器。所以上面的 Windows 域查询命令需要真正的域环境才能完整验证。
+
+建议下一步专门搭建一个 Windows Server + Windows 10/11 客户端的 AD 域实验室。这样第32课就能从理论升级为真正的域认证、票据分析和安全攻防实战。

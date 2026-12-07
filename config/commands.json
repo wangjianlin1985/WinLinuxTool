@@ -713,6 +713,15 @@
           "stream": true
         },
         {
+          "name": "根据PID反查进程名",
+          "cmd": "Get-Process -Id 1116",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
           "name": "按进程名称查路径",
           "cmd": "Get-CimInstance Win32_Process -Filter \"Name='vmnat.exe'\" | Select-Object ProcessId,Name,ExecutablePath,CommandLine",
           "params": "",
@@ -955,7 +964,7 @@
       ]
     },
     {
-      "name": "网络诊断",
+      "name": "网络相关管理",
       "desc": "IP 配置、连通性、DNS、路由、端口排查",
       "commands": [
         {
@@ -1014,8 +1023,8 @@
         },
         {
           "name": "路由追踪",
-          "cmd": "tracert baidu.com",
-          "params": "-d",
+          "cmd": "tracert -d baidu.com",
+          "params": "",
           "desc": "逐跳追踪路由；-d 不解析主机名更快",
           "shell": "cmd",
           "danger": false,
@@ -1032,7 +1041,7 @@
         },
         {
           "name": "监听端口+进程(PS)",
-          "cmd": "Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess",
+          "cmd": "Get-NetTCPConnection -State Listen | Sort-Object LocalPort | Select-Object LocalAddress,LocalPort,OwningProcess",
           "params": "",
           "desc": "列出所有监听端口和对应进程号，排查端口占用",
           "shell": "powershell",
@@ -1339,7 +1348,7 @@
       ]
     },
     {
-      "name": "本地服务连通测试",
+      "name": "网络黑客安全",
       "desc": "一键测试本机常驻服务端口是否活着",
       "commands": [
         {
@@ -1379,22 +1388,103 @@
           "stream": true
         },
         {
-          "name": "本机监听总览(PS)",
-          "cmd": "Get-NetTCPConnection -State Listen | Sort-Object LocalPort | Select-Object LocalAddress,LocalPort,OwningProcess",
+          "name": "启用远程桌面",
+          "cmd": "Set-ItemProperty `\n\"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\" `\n-Name fDenyTSConnections -Value 0",
           "params": "",
-          "desc": "按端口排序看本机所有监听服务",
+          "desc": "",
           "shell": "powershell",
           "danger": false,
-          "stream": true
+          "stream": false
         },
         {
-          "name": "PID 对应进程(PS)",
-          "cmd": "Get-Process -Id",
-          "params": "1234",
-          "desc": "用 PID 反查进程名；示例：Get-Process -Id 1234",
+          "name": "启用远程桌面服务",
+          "cmd": "Set-Service TermService -StartupType Manual\nStart-Service TermService",
+          "params": "",
+          "desc": "",
           "shell": "powershell",
           "danger": false,
-          "stream": true
+          "stream": false
+        },
+        {
+          "name": "停用远程桌面服务",
+          "cmd": "Stop-Service TermService -Force",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "允许防火墙远程",
+          "cmd": "Enable-NetFirewallRule -DisplayGroup \"Remote Desktop\"",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "检查监听3389",
+          "cmd": "Get-NetTCPConnection -LocalPort 3389 -State Listen",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "查看防火墙状态",
+          "cmd": "Get-NetFirewallProfile | Select-Object Name,Enabled",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "关闭全部防火墙",
+          "cmd": "Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled False",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "只开公有网防火墙",
+          "cmd": "Set-NetFirewallProfile -Profile Public -Enabled True",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "Windows事件查看器",
+          "cmd": "eventvwr.msc",
+          "params": "",
+          "desc": "Windows日志\n—>安全：4624登录成功  4625登录失败 4648使用显式凭据尝试登录 4672为新登录分配特殊权限 4776NTLM 身份验证 4769Kerberos 服务票据请求",
+          "shell": "cmd",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "检查审计策略",
+          "cmd": "auditpol /get /category:*",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "检查WinRM远程管理服务",
+          "cmd": "Get-Service WinRM",
+          "params": "",
+          "desc": "WinRM 是 Windows Remote Management 的简称，它可以通过 PowerShell Remoting 管理远程 Windows 主机",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
         }
       ]
     },

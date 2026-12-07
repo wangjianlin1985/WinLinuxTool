@@ -1,0 +1,1075 @@
+第19课：Web 应用架构与 HTTP 安全
+网络安全与白帽黑客实战课程
+ 第19 / 60课
+ 实战教学
+
+
+本节课主要学习 Web 网站的工作原理，深入理解 HTTP 请求、HTTP 响应、Cookie、Session，以及 Web 应用中常见的安全问题。
+
+本节课的核心目标： 不仅要知道浏览器如何访问网站，还要能够使用 Kali Linux 和 Python 分析 HTTP 通信，理解身份认证、会话管理和常见 Web 安全漏洞的原理。
+一、Web 应用架构基础
+1. 什么是 Web 应用？
+Web 应用就是通过浏览器访问和使用的网络应用程序。
+
+例如：
+- 淘宝、京东：电商网站
+- 百度、Google：搜索引擎
+- 微信网页版：在线通信应用
+- 企业 OA：办公管理系统
+- 网站后台：管理员管理系统
+Web 应用通常由以下几个部分组成：
+
+
+
+
+
+
+
+
+stratoflow.com
+
+
+组成部分	作用
+Client（客户端）	浏览器，发送 HTTP 请求
+Web Server（Web服务器）	接收 HTTP 请求，例如 Nginx、Apache
+Application Server（应用服务器）	执行业务逻辑，例如 Python、Java
+Database（数据库）	保存用户、订单、密码等数据
+
+2. Web 请求的完整流程
+假设你在浏览器中访问：
+http://192.168.79.22/
+
+
+完整流程如下：
+1. 浏览器向服务器发起 HTTP 请求。
+2. 服务器接收请求。
+3. Web 服务器将请求交给后端应用程序。
+4. 后端应用程序查询数据库（如果需要）。
+5. 应用程序生成响应内容。
+6. Web 服务器将 HTTP 响应返回给浏览器。
+7. 浏览器解析 HTML、CSS、JavaScript 并显示网页。
+3. Web 常见服务器
+软件	主要用途
+Apache	Web 服务器
+Nginx	Web 服务器、反向代理
+IIS	Windows Web 服务器
+Tomcat	Java Web 应用服务器
+Gunicorn	Python Web 应用服务器
+
+安全人员需要了解这些组件，因为 Web 服务器的配置错误、版本漏洞和权限问题，都可能成为攻击入口。
+
+二、HTTP 协议深入学习
+1. 什么是 HTTP？
+HTTP 全称：
+
+HyperText Transfer Protocol
+
+中文名称：超文本传输协议。
+
+HTTP 是浏览器和 Web 服务器之间通信的基础协议。
+
+例如：
+浏览器  ---- HTTP请求 ---->  Web服务器
+
+浏览器  <--- HTTP响应 ----  Web服务器
+
+
+HTTP 本身是无状态协议。
+
+所谓无状态，就是服务器默认不会自动记住上一次请求的用户身份。
+
+例如：
+
+第一次请求：
+GET /index.html HTTP/1.1
+
+
+第二次请求：
+GET /user/profile HTTP/1.1
+
+
+服务器默认不会因为第一次请求来自某个用户，就自动知道第二次请求还是同一个用户。
+
+后面我们学习 Cookie 和 Session，就是为了解决 Web 应用中的会话识别问题。
+2. HTTP 与 HTTPS 的区别
+对比	HTTP	HTTPS
+默认端口	80	443
+数据加密	不提供传输加密	使用 TLS 加密
+身份验证	不验证服务器证书	通常验证服务器证书
+数据完整性	不提供 TLS 级保护	提供完整性保护
+安全性	较低	更高
+
+HTTPS = HTTP + TLS。
+
+注意：HTTPS 并不代表网站本身没有漏洞，只是保护客户端和服务器之间的通信。
+3. HTTP 请求方法
+HTTP 常见请求方法：
+方法	作用
+GET	获取资源
+POST	提交数据
+PUT	创建或整体更新资源
+PATCH	部分更新资源
+DELETE	删除资源
+HEAD	只获取响应头
+OPTIONS	查询服务器支持的方法
+
+例如：
+
+GET 请求：
+GET /index.html HTTP/1.1
+Host: 192.168.79.22
+
+
+POST 请求：
+POST /login HTTP/1.1
+Host: 192.168.79.22
+Content-Type: application/x-www-form-urlencoded
+
+username=admin&password=123456
+
+
+这里需要特别注意：
+- GET 参数通常放在 URL 中。
+- POST 参数通常放在请求体中。
+- POST 并不天然比 GET 安全。
+- HTTP 明文通信中，GET 和 POST 都可能被窃听。
+4. HTTP 请求报文结构
+一个完整的 HTTP 请求主要包含四部分：
+
+
+
+
+
+
+
+
+networksgroup.com
+
+
+例如：
+POST /login HTTP/1.1
+Host: 192.168.79.22
+User-Agent: Mozilla/5.0
+Accept: text/html
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 29
+
+username=admin&password=123456
+
+
+逐项解释：
+内容	说明
+POST	请求方法
+/login	请求路径
+HTTP/1.1	HTTP 协议版本
+Host	目标主机
+User-Agent	客户端信息
+Accept	客户端接受的数据类型
+Content-Type	请求体数据类型
+Content-Length	请求体长度
+空行	分隔请求头与请求体
+Body	实际提交的数据
+
+安全知识点：
+
+攻击者可能通过修改请求头、请求参数、请求路径和请求体，测试 Web 应用是否存在安全漏洞。
+
+三、HTTP 响应报文结构
+1. 什么是 HTTP 响应？
+当浏览器向服务器发送 HTTP 请求后，服务器会返回 HTTP 响应。
+
+例如：
+HTTP/1.1 200 OK
+Server: Apache/2.4.18
+Content-Type: text/html; charset=UTF-8
+Content-Length: 46
+
+<html>
+<body>Hello World</body>
+</html>
+
+
+响应主要包含四个部分：
+
+
+
+
+
+
+
+
+hahahoho5915.tistory.com
+
+
+部分	说明
+状态行	HTTP 版本、状态码、状态描述
+响应头	服务器返回的附加信息
+空行	分隔响应头和响应体
+响应体	HTML、JSON、图片等内容
+
+2. HTTP 状态码
+HTTP 状态码用于表示服务器处理请求的结果。
+
+常见状态码分为五大类：
+状态码	类型	含义
+200	成功	请求成功
+201	成功	资源创建成功
+301	重定向	永久重定向
+302	重定向	临时重定向
+304	重定向	资源未修改，使用缓存
+400	客户端错误	请求格式错误
+401	客户端错误	未通过身份认证
+403	客户端错误	禁止访问
+404	客户端错误	资源不存在
+405	客户端错误	请求方法不允许
+500	服务器错误	内部服务器错误
+502	服务器错误	网关错误
+503	服务器错误	服务暂时不可用
+
+这里有几个状态码需要重点记忆：
+- 200：访问成功。
+- 301、302：发生跳转。
+- 401：需要身份认证或认证未通过。
+- 403：服务器拒绝访问。
+- 404：请求的页面不存在。
+- 500：服务器程序发生异常。
+3. 常见 HTTP 响应头
+响应头	作用
+Server	服务器软件信息
+Content-Type	响应内容类型
+Content-Length	响应体长度
+Set-Cookie	设置 Cookie
+Location	指定重定向地址
+Cache-Control	控制缓存
+Content-Security-Policy	内容安全策略
+Strict-Transport-Security	强制浏览器使用 HTTPS
+X-Content-Type-Options	防止 MIME 类型嗅探
+
+安全知识点：
+
+某些服务器会在响应头中暴露软件名称和版本。
+
+例如：
+Server: Apache/2.4.18 (Ubuntu)
+
+
+这可能给攻击者提供服务器指纹信息。
+
+因此，生产环境应尽量减少不必要的服务器版本信息泄露。
+
+四、Cookie 机制深入学习
+1. 什么是 Cookie？
+Cookie 是浏览器保存的一小段数据，通常由服务器通过 HTTP 响应头设置。
+
+它主要用于：
+- 记住用户登录状态。
+- 保存用户偏好设置。
+- 记录购物车信息。
+- 识别用户会话。
+例如，用户登录网站后，服务器可能返回：
+HTTP/1.1 200 OK
+Set-Cookie: session_id=abc123; Path=/; HttpOnly
+
+
+浏览器收到响应后，会根据 Cookie 属性保存 Cookie。
+
+下次访问网站时，浏览器自动发送：
+GET /user/profile HTTP/1.1
+Host: example.com
+Cookie: session_id=abc123
+
+
+服务器通过这个标识识别用户对应的会话。
+2. Cookie 的工作流程
+
+
+
+
+
+
+
+
+treinaweb.com.br
+
+
+具体流程：
+1. 用户访问网站。
+2. 用户输入账号密码并登录。
+3. 服务器验证用户身份。
+4. 服务器生成会话标识。
+5. 服务器通过 Set-Cookie 返回标识。
+6. 浏览器保存 Cookie。
+7. 用户再次访问网站时，浏览器自动发送 Cookie。
+8. 服务器验证 Cookie 对应的会话。
+3. Cookie 的重要安全属性
+这是 Web 安全测试中必须掌握的知识。
+属性	作用
+HttpOnly	禁止 JavaScript 通过 document.cookie 读取该 Cookie
+Secure	仅通过安全 HTTPS 连接发送
+SameSite	限制跨站请求携带 Cookie
+Domain	指定 Cookie 适用的域名
+Path	指定 Cookie 适用的路径
+Max-Age	设置 Cookie 有效时间
+
+例如：
+Set-Cookie: session_id=abc123; Path=/; HttpOnly; Secure; SameSite=Lax
+
+
+重点理解：
+
+HttpOnly
+
+如果 Cookie 设置了 HttpOnly：
+document.cookie
+
+
+JavaScript 就无法读取这个 Cookie。
+
+可以降低某些 XSS 攻击窃取会话 Cookie 的风险，但不能彻底阻止 XSS。
+
+Secure
+Secure
+
+
+表示浏览器只通过 HTTPS 连接发送该 Cookie。
+
+SameSite
+
+主要用于降低 CSRF（跨站请求伪造）风险。
+
+常见取值：
+- Strict：严格限制跨站发送。
+- Lax：允许部分安全的跨站导航携带。
+- None：允许跨站发送，但必须同时设置 Secure。
+4. 如何查看 Cookie？
+使用 Chrome 或 Edge 浏览器：
+
+
+
+
+
+
+
+
+dev.to
+
+
+操作步骤：
+1. 打开一个网站。
+2. 按 F12。
+3. 点击 Application（应用）。
+4. 找到 Storage（存储）。
+5. 点击 Cookies。
+6. 选择对应网站域名。
+可以看到：
+- Name：Cookie 名称。
+- Value：Cookie 值。
+- Domain：所属域名。
+- Path：作用路径。
+- Expires：过期时间。
+- HttpOnly：是否启用 HttpOnly。
+- Secure：是否启用 Secure。
+- SameSite：跨站策略。
+白帽安全测试注意事项：
+
+不要随意复制、分享或提交真实网站的登录 Cookie。Cookie 可能相当于登录凭证，泄露后可能导致账号被冒用。
+
+五、Session 会话机制深入学习
+1. 什么是 Session？
+Session 中文叫会话。
+
+Session 是服务器端用来保存用户会话状态的一种机制。
+
+例如：
+
+用户登录网站后，服务器可以保存：
+Session ID：abc123
+
+用户信息：
+username：admin
+user_id：1001
+login_time：2026-12-04
+role：admin
+
+
+这些信息保存在服务器端，而不是直接保存在浏览器 Cookie 中。
+
+浏览器通常只需要保存 Session ID。
+2. Cookie 和 Session 的区别
+
+
+
+
+
+
+
+
+dev-ea-jung.tistory.com
+
+
+对比	Cookie	Session
+保存位置	浏览器端	通常在服务器端
+保存内容	少量数据或标识	会话状态和用户数据
+生命周期	可以设置过期时间	由服务器会话策略控制
+安全性	取决于数据和属性配置	取决于会话标识及服务器保护
+主要作用	浏览器状态存储	管理用户会话
+
+注意：Cookie 和 Session 不是相互替代的关系。
+
+它们通常配合使用：
+- Cookie 保存 Session ID。
+- Session 保存用户登录状态。
+- 服务器通过 Session ID 找到对应用户会话。
+3. Session 登录认证流程
+例如用户登录后台管理系统：
+第一步：用户提交账号密码
+        |
+        v
+第二步：服务器验证账号密码
+        |
+        v
+第三步：服务器创建 Session
+        |
+        v
+第四步：服务器生成 Session ID
+        |
+        v
+第五步：通过 Cookie 返回 Session ID
+        |
+        v
+第六步：浏览器保存 Cookie
+        |
+        v
+第七步：后续请求自动携带 Cookie
+        |
+        v
+第八步：服务器验证 Session
+        |
+        v
+第九步：允许访问受保护页面
+
+
+4. Session 常见安全问题
+问题一：Session 固定攻击（Session Fixation）
+
+攻击者试图让受害者使用攻击者预先知道的 Session ID。
+
+如果网站登录后没有重新生成 Session ID，就可能产生风险。
+
+防护措施：
+- 用户登录成功后重新生成 Session ID。
+- 退出登录时销毁服务器端 Session。
+- 设置合理的会话有效期。
+问题二：Session 劫持（Session Hijacking）
+
+攻击者通过非法手段获取其他用户的 Session ID，然后尝试冒用该用户身份。
+
+防护措施：
+- 全站使用 HTTPS。
+- 设置 HttpOnly 和 Secure。
+- 合理配置 SameSite。
+- 设置会话超时时间。
+- 对异常会话进行风险检测。
+问题三：Session 管理不当
+
+例如用户退出登录后，服务器仍然保留有效 Session。
+
+防护措施：
+- 退出时服务端销毁 Session。
+- 设置空闲超时和绝对超时。
+- 修改密码、权限变更等重要操作后，根据风险重新验证身份。
+
+六、HTTP 常见安全漏洞
+这一部分是本节课最重要的实战理论。
+1. HTTP 明文传输风险
+如果网站使用 HTTP 而不是 HTTPS，通信内容可能被网络中的其他人窃听或篡改。
+
+例如：
+POST /login HTTP/1.1
+Host: example.com
+
+username=admin&password=123456
+
+
+如果使用未加密的 HTTP，这些内容可能以明文传输。
+
+防护措施：
+- 网站使用 HTTPS。
+- 登录页面强制 HTTPS。
+- 配置 HSTS。
+- 避免通过 HTTP 传输敏感信息。
+2. XSS 跨站脚本攻击
+XSS 全称：
+
+Cross-Site Scripting
+
+攻击原理：
+
+攻击者将恶意 JavaScript 注入网页，其他用户浏览页面时，恶意代码可能在其浏览器中执行。
+
+例如存在漏洞的网页直接输出用户输入：
+<div>
+    用户留言内容
+</div>
+
+
+如果没有正确处理用户输入，就可能产生 XSS。
+
+在自己的实验环境中，可以使用以下无害测试代码：
+<script>alert('XSS Test')</script>
+
+
+如果浏览器执行了弹窗，说明该输入位置可能存在脚本注入问题。
+
+常见防护：
+- 对输出内容进行上下文相关的编码。
+- 避免不安全的 HTML 插入方式。
+- 配置 CSP。
+- 使用经过安全处理的模板引擎。
+- 不要将 HttpOnly 当作 XSS 的完整防护方案。
+3. CSRF 跨站请求伪造
+CSRF 全称：
+
+Cross-Site Request Forgery
+
+攻击原理：
+
+用户已经登录某个网站，浏览器保存着登录 Cookie。
+
+攻击者诱导用户访问恶意页面，恶意页面尝试让浏览器向目标网站发送请求。
+
+如果目标网站只依赖 Cookie 判断身份，没有进行有效的请求来源和意图验证，就可能产生 CSRF。
+
+防护措施：
+- 使用 CSRF Token。
+- 合理配置 SameSite Cookie。
+- 对重要操作验证 Origin 或 Referer。
+- 敏感操作要求重新认证。
+4. HTTP 请求头安全配置错误
+例如：
+
+服务器没有配置：
+Content-Security-Policy
+
+
+可能增加 XSS 攻击的影响范围。
+
+没有配置：
+Strict-Transport-Security
+
+
+可能无法有效强制浏览器后续使用 HTTPS。
+
+因此，安全测试人员需要检查 HTTP 响应头是否存在不合理的配置。
+
+七、Kali Linux 实战：HTTP 请求与响应分析
+理论知识学完了，下面开始动手操作。
+
+本节课使用你之前搭建的实验环境：
+网络安全实验环境
+Kali Linux（测试机）
+
+192.168.79.20
+
+
+Ubuntu DVWA（靶机）
+
+192.168.79.22
+
+
+DVWA 地址（假设使用 8080）
+
+192.168.79.22:8080
+
+仅在自己的授权实验环境操作
+
+实战一：使用 curl 发送 HTTP 请求
+curl 是 Linux 中非常重要的 HTTP 测试工具。
+
+首先查看是否安装：
+curl --version
+
+
+如果没有安装：
+sudo apt install curl -y
+
+
+1. 发送 GET 请求
+curl http://192.168.79.22:8080/
+
+
+作用：向 DVWA 发送 GET 请求，并输出服务器返回的响应内容。
+
+2. 只查看 HTTP 响应头
+curl -I http://192.168.79.22:8080/
+
+
+作用：发送 HEAD 请求，只获取响应头。
+
+可能看到：
+HTTP/1.1 200 OK
+Date: Fri, 04 Dec 2026 06:00:00 GMT
+Server: Apache/2.4.18
+Content-Type: text/html; charset=UTF-8
+
+
+注意：这是示例输出，实际服务器返回内容以你的实验结果为准。
+
+3. 查看完整请求和响应过程
+curl -v http://192.168.79.22:8080/
+
+
+-v 参数可以显示：
+- 客户端发送的请求头。
+- 服务器返回的状态行。
+- 服务器返回的响应头。
+- HTTP 通信过程中的连接信息。
+4. 查看 HTTP 状态码
+curl -o /dev/null -s -w "%{http_code}\n" http://192.168.79.22:8080/
+
+
+例如返回：
+200
+
+
+说明服务器成功处理了请求。
+实战二：使用 curl 发送 POST 请求
+模拟向网站提交登录信息：
+curl -X POST -d "username=admin&password=123456" http://192.168.79.22:8080/login
+
+
+参数解释：
+参数	作用
+-X POST	指定 POST 方法
+-d	提交请求体数据
+username	用户名参数
+password	密码参数
+
+注意：这里仅模拟 HTTP 表单提交，不代表 DVWA 一定存在 /login 这个接口。
+实战三：使用 curl 操作 Cookie
+1. 查看服务器返回的 Cookie
+curl -i http://192.168.79.22:8080/
+
+
+重点观察响应头中是否存在：
+Set-Cookie: PHPSESSID=xxxxxxxx
+
+
+DVWA 使用 PHP，因此可能看到 PHPSESSID。
+
+2. 保存服务器返回的 Cookie
+curl -c cookies.txt -i http://192.168.79.22:8080/
+
+
+参数：
+- -c：将服务器返回的 Cookie 保存到文件。
+- cookies.txt：保存 Cookie 的文件。
+查看文件：
+cat cookies.txt
+
+
+3. 使用之前保存的 Cookie
+curl -b cookies.txt -i http://192.168.79.22:8080/
+
+
+参数：
+
+- -b：读取 Cookie 文件，并在请求中携带 Cookie。
+
+4. 手动指定 Cookie
+curl -H "Cookie: PHPSESSID=test123" http://192.168.79.22:8080/
+
+
+这里的 test123 是测试值，不是真实登录凭证。
+实战四：使用 Python Requests 分析 HTTP
+第15课我们已经学习了 Python Requests。
+
+本节课进一步利用它分析 HTTP 请求、响应和 Cookie。
+
+进入之前创建的 Python 虚拟环境：
+source ~/python-security/venv/bin/activate
+
+
+检查 Requests：
+pip show requests
+
+
+创建文件：
+nano http_analysis.py
+
+
+编写代码：
+import requests
+
+url = "http://192.168.79.22:8080/"
+
+# 创建 Session 对象
+session = requests.Session()
+
+# 发送 GET 请求
+response = session.get(url, timeout=5)
+
+# 输出请求信息
+print("===== HTTP 请求 =====")
+print("请求方法：", response.request.method)
+print("请求地址：", response.request.url)
+print("请求头：", response.request.headers)
+
+# 输出响应信息
+print("\n===== HTTP 响应 =====")
+print("状态码：", response.status_code)
+print("响应原因：", response.reason)
+print("响应头：", response.headers)
+
+# 输出 Cookie
+print("\n===== Cookie 信息 =====")
+print(session.cookies.get_dict())
+
+# 输出响应内容
+print("\n===== 响应内容 =====")
+print(response.text[:500])
+
+
+保存退出：
+Ctrl + O
+Enter
+Ctrl + X
+
+
+运行：
+python http_analysis.py
+
+
+代码重点解释
+1. 创建 Session 对象
+session = requests.Session()
+
+
+
+Session 对象可以在多个 HTTP 请求之间自动管理 Cookie。
+
+2. 发送 GET 请求
+response = session.get(url, timeout=5)
+
+
+
+向目标服务器发送 GET 请求，最多等待 5 秒。
+
+3. 获取响应状态码
+response.status_code
+
+
+
+例如：
+200
+403
+404
+500
+
+
+4. 获取响应头
+response.headers
+
+
+
+返回服务器的 HTTP 响应头。
+
+5. 获取 Cookie
+session.cookies.get_dict()
+
+
+
+获取当前 Session 对象保存的 Cookie。
+
+6. 获取响应正文
+response.text
+
+
+
+获取服务器返回的文本内容。
+
+这里有个非常重要的知识：
+
+requests.Session() 和前面讲的 Web 服务端 Session 不是同一个东西。
+- requests.Session()：Python 客户端会话对象，负责保存和管理请求状态。
+- Web Session：服务器端会话机制，负责保存用户会话信息。
+两者通过 Cookie 等机制配合工作。
+
+八、实战：HTTP 安全响应头检测
+安全人员在进行 Web 安全评估时，需要检查网站是否配置了重要的安全响应头。
+
+创建文件：
+nano security_headers.py
+
+
+编写代码：
+import requests
+
+url = "http://192.168.79.22:8080/"
+
+security_headers = {
+    "Strict-Transport-Security": "强制 HTTPS",
+    "Content-Security-Policy": "内容安全策略",
+    "X-Content-Type-Options": "防止 MIME 类型嗅探",
+    "X-Frame-Options": "限制网页被嵌入",
+    "Referrer-Policy": "控制 Referer 信息",
+    "Permissions-Policy": "限制浏览器功能权限"
+}
+
+try:
+    response = requests.get(url, timeout=5)
+
+    print("目标网站：", url)
+    print("HTTP 状态码：", response.status_code)
+
+    print("\n===== 安全响应头检测 =====")
+
+    for header, description in security_headers.items():
+
+        value = response.headers.get(header)
+
+        if value:
+            print("[+] 已配置：", header)
+            print("    作用：", description)
+            print("    内容：", value)
+
+        else:
+            print("[-] 未检测到：", header)
+            print("    作用：", description)
+
+except requests.RequestException as e:
+    print("请求失败：", e)
+
+运行：
+python security_headers.py
+
+
+可能出现：
+目标网站：http://192.168.79.22:8080/
+HTTP 状态码：200
+
+===== 安全响应头检测 =====
+
+[-] 未检测到：Strict-Transport-Security
+[-] 未检测到：Content-Security-Policy
+[-] 未检测到：X-Content-Type-Options
+
+
+注意：
+
+没有检测到安全响应头，不等于网站一定存在漏洞。
+
+例如 HSTS 只应该在正确配置 HTTPS 的网站上使用，不能简单地认为所有 HTTP 网站都缺少 HSTS 就是漏洞。
+
+这段脚本主要用于初步安全配置检查。
+
+九、实战：使用浏览器开发者工具分析 HTTP
+除了 Kali 命令行，我们还需要掌握浏览器开发者工具。
+
+
+
+
+
+
+
+
+developer.chrome.com
+
+
+操作步骤：
+1. 在 Windows 浏览器打开 DVWA。
+2. 按 F12。
+3. 点击 Network（网络）。
+4. 勾选 Preserve log（保留日志）。
+5. 刷新网页。
+6. 点击任意一个 HTTP 请求。
+7. 查看 Headers（请求头和响应头）。
+8. 查看 Payload（请求参数）。
+9. 查看 Response（服务器响应内容）。
+10. 查看 Cookies（Cookie 信息）。
+重点学习以下内容：
+标签	作用
+Headers	请求头、响应头
+Payload	POST 参数和请求数据
+Preview	预览响应内容
+Response	查看原始响应
+Cookies	查看 Cookie
+Timing	分析请求耗时
+
+练习：
+
+登录自己的 DVWA 实验网站，然后观察：
+- 登录请求使用 GET 还是 POST？
+- 登录请求提交了哪些参数？
+- 登录成功后有没有 Set-Cookie？
+- 后续访问是否携带 PHPSESSID？
+- 退出登录后 Cookie 和服务器端会话是否失效？
+这几个问题能帮助你把 HTTP、Cookie 和 Session 联系起来。
+
+十、本节课必须掌握的安全工具
+工具	主要用途
+curl	发送 HTTP 请求
+Python Requests	自动化 HTTP 测试
+Chrome DevTools	浏览器请求分析
+Burp Suite	HTTP 请求拦截与修改
+Wireshark	网络流量分析
+Nmap	Web 服务端口和服务识别
+
+工具说明：本节重点掌握 curl、Requests 和浏览器开发者工具。Burp Suite 的完整实战操作将在后续 Web 渗透测试课程中展开。
+
+十一、本节课知识总结
+今天学习的知识可以归纳为以下几个部分：
+Web 应用架构与 HTTP 安全知识体系
+1. Web 应用架构
+   
+   客户端、Web 服务器、应用服务器、数据库。
+2. HTTP 协议
+   
+   GET、POST、PUT、DELETE、请求报文、响应报文。
+3. HTTP 状态码
+   
+   200、301、302、400、401、403、404、500。
+4. Cookie 机制
+   
+   Set-Cookie、HttpOnly、Secure、SameSite。
+5. Session 机制
+   
+   Session ID、登录认证、会话管理、会话劫持。
+6. Web 安全漏洞
+   
+   XSS、CSRF、Session Fixation、Session Hijacking。
+7. HTTP 安全测试
+   
+   curl、Python Requests、浏览器开发者工具、安全响应头检测。
+
+十二、本节课练习题
+以下题目建议独立完成，不要直接看答案。
+
+1. HTTP 和 HTTPS 的默认端口分别是什么？
+
+A. 80 和 443
+
+B. 443 和 80
+
+C. 8080 和 8443
+
+D. 22 和 443
+
+2. HTTP 协议的主要特点是什么？
+
+A. 有状态协议
+
+B. 无状态协议
+
+C. 加密协议
+
+D. 文件传输协议
+
+3. 哪个 HTTP 请求方法通常用于提交表单数据？
+
+A. GET
+
+B. POST
+
+C. HEAD
+
+D. OPTIONS
+
+4. HTTP 状态码 403 表示什么？
+
+A. 请求成功
+
+B. 页面不存在
+
+C. 禁止访问
+
+D. 服务器内部错误
+
+5. Cookie 中哪个属性可以阻止 JavaScript 通过 document.cookie 读取 Cookie？
+
+A. Secure
+
+B. HttpOnly
+
+C. Domain
+
+D. Path
+
+6. Session 通常保存在哪里？
+
+A. 浏览器端
+
+B. 服务器端
+
+C. DNS 服务器
+
+D. 路由器
+
+7. Cookie 和 Session 通常是什么关系？
+
+A. 完全相同
+
+B. Cookie 保存 Session ID，服务器通过它识别会话
+
+C. Session 必须保存在 Cookie 中
+
+D. 两者没有关系
+
+8. XSS 攻击主要利用什么？
+
+A. SQL 查询错误
+
+B. 网页输出未正确处理用户输入
+
+C. DNS 配置错误
+
+D. TCP 三次握手
+
+9. CSRF 主要利用什么？
+
+A. 用户浏览器已有的身份认证状态
+
+B. 数据库索引
+
+C. Linux 文件权限
+
+D. DNS 缓存
+
+10. Python Requests 中，哪个对象可以在多个请求之间管理 Cookie？
+
+A. requests.get()
+
+B. requests.post()
+
+C. requests.Session()
+
+D. requests.headers()
+十三、本节课实战作业
+实战完成进度
+7/7
+
+
+
+[x] 使用 curl 访问 DVWA，查看 HTTP 状态码。
+[x] 使用 curl -v 查看完整 HTTP 请求和响应信息。
+[x] 使用 curl 保存 Cookie，并通过 Cookie 文件再次发送请求。
+[x] 使用 Python Requests 获取状态码、响应头和 Cookie。
+[x] 编写 HTTP 安全响应头检测脚本。
+[x] 使用浏览器 F12 的 Network 分析 DVWA 登录请求。
+[x] 理解 XSS、CSRF、Session 劫持的攻击原理及防护方法。
+重置完成状态
+
+十四、本节课最终考核
+完成上面的课程后，你应该能够：
+1. 看懂一个完整的 HTTP 请求和响应报文。
+2. 理解浏览器和 Web 服务器的通信过程。
+3. 区分 Cookie 和 Session。
+4. 理解 XSS、CSRF、Session 劫持的原理。
+5. 使用 Kali Linux 的 curl 分析 HTTP 通信。
+6. 使用 Python Requests 编写 HTTP 安全检测脚本。
+7. 使用浏览器开发者工具分析网站请求。
+下一课：第20课——Web 信息收集与目录扫描。
+
+将开始接触真正的 Web 渗透测试流程，学习网站指纹识别、目录扫描、敏感文件发现、后台入口探测等内容。
+
+这也是从网络协议学习正式进入 Web 渗透实战的重要一步。
