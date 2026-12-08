@@ -819,15 +819,6 @@
           "shell": "cmd",
           "danger": false,
           "stream": true
-        },
-        {
-          "name": "查看Vmware占内存",
-          "cmd": "$p=Get-Process vmware-vmx; $p | ForEach-Object {\"PID: $($_.Id)  工作集内存: {0:N2}G\" -f ($_.WorkingSet64/1GB)}; \"VMware总内存占用：{0:N2}G\" -f (($p | Measure-Object WorkingSet64 -Sum).Sum/1GB); \"\"",
-          "params": "",
-          "desc": "",
-          "shell": "powershell",
-          "danger": false,
-          "stream": false
         }
       ]
     },
@@ -1210,7 +1201,7 @@
       ]
     },
     {
-      "name": "Windows 维护任务管理器",
+      "name": "系统占用资源维护",
       "desc": "系统文件检查、镜像修复、电源/电池报告（多数需要管理员权限，且很慢）",
       "commands": [
         {
@@ -1320,18 +1311,21 @@
           "shell": "powershell",
           "danger": false,
           "stream": true
-        }
-      ]
-    },
-    {
-      "name": "打印机共享",
-      "desc": "",
-      "commands": [
+        },
+        {
+          "name": "查看Vmware占用内存",
+          "cmd": "$p=Get-Process vmware-vmx; $p | ForEach-Object {\"PID: $($_.Id)  工作集内存: {0:N2}G\" -f ($_.WorkingSet64/1GB)}; \"VMware总内存占用：{0:N2}G\" -f (($p | Measure-Object WorkingSet64 -Sum).Sum/1GB); \"\"",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
         {
           "name": "打印机查询",
           "cmd": "Get-Printer | Format-Table Name,PortName,Shared,ShareName",
           "params": "",
-          "desc": "打印机查询",
+          "desc": "",
           "shell": "powershell",
           "danger": false,
           "stream": false
@@ -1341,7 +1335,7 @@
           "cmd": "Set-Printer -Name \"HP DJ 2700 series PCL-3 (网络)\" -Shared $true -ShareName \"HP2700\"",
           "params": "",
           "desc": "",
-          "shell": "",
+          "shell": "powershell",
           "danger": false,
           "stream": false
         }
@@ -1351,42 +1345,6 @@
       "name": "网络黑客安全",
       "desc": "一键测试本机常驻服务端口是否活着",
       "commands": [
-        {
-          "name": "OpenClaw Gateway",
-          "cmd": "curl http://127.0.0.1:18789",
-          "params": "",
-          "desc": "测试 Gateway 本地端口 18789 是否响应",
-          "shell": "cmd",
-          "danger": false,
-          "stream": true
-        },
-        {
-          "name": "Ollama 服务",
-          "cmd": "curl http://127.0.0.1:11434/api/tags",
-          "params": "",
-          "desc": "测试 Ollama 11434 端口",
-          "shell": "cmd",
-          "danger": false,
-          "stream": true
-        },
-        {
-          "name": "Gateway 端口(PS)",
-          "cmd": "Test-NetConnection 127.0.0.1 -Port 18789",
-          "params": "",
-          "desc": "PowerShell 方式测端口连通性",
-          "shell": "powershell",
-          "danger": false,
-          "stream": true
-        },
-        {
-          "name": "Ollama 端口(PS)",
-          "cmd": "Test-NetConnection 127.0.0.1 -Port 11434",
-          "params": "",
-          "desc": "测试 Ollama 端口",
-          "shell": "powershell",
-          "danger": false,
-          "stream": true
-        },
         {
           "name": "启用远程桌面",
           "cmd": "Set-ItemProperty `\n\"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\" `\n-Name fDenyTSConnections -Value 0",
@@ -1782,7 +1740,7 @@
         },
         {
           "name": "阿里云镜像安装",
-          "cmd": "pip install -i https://repo.huaweicloud.com/repository/pypi/simple -r requirements.txt",
+          "cmd": "pip install -i https://mirrors.aliyun.com/pypi/simple/ -r requirements.txt",
           "params": "",
           "desc": "",
           "shell": "cmd",
@@ -2160,6 +2118,15 @@
           "shell": "cmd",
           "danger": false,
           "stream": true
+        },
+        {
+          "name": "Gateway 端口(PS)",
+          "cmd": "Test-NetConnection 127.0.0.1 -Port 18789",
+          "params": "",
+          "desc": "PowerShell 方式测端口连通性",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
         }
       ]
     },
@@ -2240,6 +2207,15 @@
           "stream": true
         },
         {
+          "name": "Ollama 端口(PS)",
+          "cmd": "Test-NetConnection 127.0.0.1 -Port 11434",
+          "params": "",
+          "desc": "测试 Ollama 端口",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
           "name": "OpenAI 兼容接口",
           "cmd": "curl http://127.0.0.1:11434/v1/models",
           "params": "",
@@ -2247,6 +2223,15 @@
           "shell": "cmd",
           "danger": false,
           "stream": true
+        },
+        {
+          "name": "Ollama 服务",
+          "cmd": "curl http://127.0.0.1:11434/api/tags",
+          "params": "",
+          "desc": "测试 Ollama 11434 端口",
+          "shell": "cmd",
+          "danger": false,
+          "stream": false
         }
       ]
     },

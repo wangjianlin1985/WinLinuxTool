@@ -1,0 +1,810 @@
+第35课：内网安全监测与攻击路径分析
+网络安全实战课程
+ 第35 / 60课
+ 防御与安全分析
+
+
+本节课我们开始学习企业内网安全监控（Internal Network Security Monitoring）。
+
+前面第31～34课，我们已经学习了内网拓扑、Windows 域安全、权限审计、横向移动风险。
+
+但是还有一个非常重要的问题：
+
+如果攻击者已经进入企业内网，我们如何发现他？他访问了哪些机器？使用了什么账号？有没有窃取凭据？有没有尝试横向移动？
+
+这就是本节课要解决的问题。
+
+今天不只是讲理论，我们会使用你现有的 Kali 和 Ubuntu 靶机环境，实际产生网络流量、查看日志、分析可疑行为，并尝试把零散的安全事件串联成一条攻击路径。
+一、本节课学习目标
+学完本节课，你应该能够：
+1. 使用 Wireshark / tcpdump 捕获和分析内网流量。
+2. 识别 ARP 扫描、ICMP 探测、TCP 端口扫描等行为。
+3. 分析 Linux 登录日志，识别异常登录和暴力破解。
+4. 分析 Windows 安全日志，识别登录失败、远程登录和权限变化。
+5. 理解攻击者进入内网后的典型攻击链。
+6. 将网络流量、身份日志和主机日志关联起来。
+7. 使用 Python 编写简单的内网安全监测程序。
+二、实验环境
+使用我们之前配置的实验环境：
+虚拟机	IP 地址	用途
+Kali Linux	192.168.79.20	安全监测与流量分析
+Metasploitable 2	192.168.79.21	Linux 靶机
+Ubuntu 16.04	192.168.79.22	DVWA / Web 靶机
+Windows 主机	192.168.79.1	Windows 安全日志分析
+
+实验网络：
+
+192.168.79.0/24
+
+说明：下面的扫描和流量实验仅针对你自己的 VMware 实验网络。
+三、网络流量监测
+3.1 什么是网络流量监测？
+假设企业内网中有一台 Kali 主机，攻击者已经控制了它。
+
+攻击者可能会做这些事情：
+- 探测局域网中有哪些存活主机。
+- 扫描服务器开放的端口。
+- 尝试连接 SSH、RDP、MySQL 等服务。
+- 访问内部 Web 管理系统。
+- 与其他主机建立异常连接。
+这些操作都会产生网络流量。
+
+网络安全监测的一个重要任务，就是通过分析流量，判断是否存在可疑行为。
+3.2 安装 Wireshark 和 tcpdump
+Kali 中执行：
+sudo apt update
+sudo apt install wireshark tcpdump tshark -y
+
+
+查看网卡：
+ip addr
+
+
+你之前的 Kali 网络接口通常是 eth0，但实际以命令输出为准。
+
+查看网卡流量统计：
+ip -s link show eth0
+
+
+这里可以看到：
+- RX：接收的数据包。
+- TX：发送的数据包。
+- errors：错误包数量。
+- dropped：丢弃的数据包数量。
+3.3 使用 tcpdump 捕获网络流量
+首先进入 Kali：
+sudo tcpdump -i eth0
+
+
+这个命令会持续显示经过网卡的数据包。
+
+如果只想观察实验网段：
+sudo tcpdump -i eth0 net 192.168.79.0/24
+
+
+只观察 ICMP：
+sudo tcpdump -i eth0 icmp
+
+
+只观察 TCP：
+sudo tcpdump -i eth0 tcp
+
+
+只观察访问 Ubuntu 的 HTTP 流量：
+sudo tcpdump -i eth0 host 192.168.79.22 and tcp port 80
+
+
+如果你的 DVWA 使用的是 8080 端口，则改成：
+sudo tcpdump -i eth0 host 192.168.79.22 and tcp port 8080
+
+
+保存捕获结果：
+sudo tcpdump -i eth0 -w ~/python-security/lesson35.pcap
+
+
+按 Ctrl+C 停止。
+
+查看刚才保存的数据包：
+tcpdump -r ~/python-security/lesson35.pcap
+
+
+PCAP 是常见的网络数据包捕获文件格式，可以用 Wireshark 打开。
+3.4 实战：捕获一次端口扫描
+现在我们模拟攻击者对 Ubuntu 靶机进行端口探测。
+
+第一步：Kali 开启抓包
+sudo tcpdump -i eth0 host 192.168.79.22 and tcp
+
+
+第二步：另开一个 Kali 终端，执行扫描
+sudo nmap -sS -p 1-1000 192.168.79.22
+
+
+第三步：观察 tcpdump 输出
+
+你可能看到类似：
+192.168.79.20.42100 > 192.168.79.22.22: Flags [S]
+192.168.79.20.42101 > 192.168.79.22.80: Flags [S]
+192.168.79.20.42102 > 192.168.79.22.443: Flags [S]
+
+
+重点看：
+内容	含义
+192.168.79.20	扫描发起方
+192.168.79.22	被扫描的主机
+Flags [S]	TCP SYN 标志
+22	SSH 端口
+80	HTTP 端口
+443	HTTPS 端口
+
+为什么 SYN 扫描值得关注？
+
+因为 TCP 建立连接通常需要三次握手：
+1. 客户端发送 SYN。
+2. 服务端返回 SYN-ACK。
+3. 客户端发送 ACK。
+SYN 扫描会利用 TCP 握手过程判断端口状态，通常不会完成完整连接。
+
+防御人员如果发现一台内网主机短时间向大量不同端口发送 SYN，就应该考虑它是否正在进行端口扫描。
+3.5 使用 Wireshark 分析数据包
+tcpdump 适合命令行快速抓包，Wireshark 则适合深入分析。
+
+打开刚才保存的文件：
+wireshark ~/python-security/lesson35.pcap
+
+
+常用显示过滤器（注意：这是 Wireshark 的显示过滤语法，不是 tcpdump 语法）。
+过滤器	用途
+arp	查看 ARP 请求和响应
+icmp	查看 Ping 流量
+tcp	查看 TCP 流量
+dns	查看 DNS 查询
+http	查看 HTTP 请求
+tcp.flags.syn == 1	查看 SYN 标志为 1 的数据包
+ip.addr == 192.168.79.22	查看与 Ubuntu 通信的数据包
+tcp.port == 22	查看 SSH 流量
+tcp.port == 8080	查看 DVWA 流量
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+10
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+实战：观察 TCP 三次握手
+
+在 Kali 执行：
+nc -nv 192.168.79.22 8080
+
+
+如果端口开放，观察 Wireshark 中的数据包：
+SYN
+SYN, ACK
+ACK
+
+
+这就是 TCP 三次握手。
+
+注意：如果只在 Kali 自己的网卡抓包，通常只能看到与 Kali 有关的流量及广播流量。想监控其他虚拟机之间的单播通信，需要配置 VMware 流量镜像、虚拟交换机监控或在目标主机上抓包。
+
+四、识别内网扫描和异常流量
+这是企业安全监控中非常重要的一部分。
+4.1 ARP 扫描
+攻击者进入局域网后，通常需要先了解有哪些设备在线。
+
+ARP 用于 IPv4 局域网中 IP 地址到 MAC 地址的解析。
+
+在 Kali 执行：
+sudo arp-scan -I eth0 --localnet
+
+
+也可以使用：
+ip neigh
+
+
+查看本机已经学习到的邻居设备。
+
+ARP 扫描的典型表现：
+- 一台主机短时间向大量 IP 发送 ARP 请求。
+- 出现大量不同 IP 对应的 MAC 地址。
+- 某个原本不活跃的终端突然开始大量探测。
+4.2 ICMP 主机探测
+执行：
+sudo nmap -sn 192.168.79.0/24
+
+
+这是主机发现扫描，不进行常规端口扫描。
+
+查看流量：
+sudo tcpdump -ni eth0 icmp
+
+
+需要注意：Nmap 在本地以太网环境中可能优先使用 ARP 探测，因此不一定全部表现为 ICMP。
+4.3 TCP 端口扫描
+执行：
+sudo nmap -sS -p 1-1000 192.168.79.22
+
+
+扫描全部 TCP 端口：
+sudo nmap -sS -p- 192.168.79.22
+
+
+服务识别：
+sudo nmap -sV 192.168.79.22
+
+
+防御人员应该关注什么？
+可疑行为	可能的风险
+短时间访问大量 IP	内网主机发现
+短时间访问大量端口	端口扫描
+大量 SYN 请求	SYN 扫描或连接异常
+频繁连接 22 端口	SSH 登录尝试
+频繁连接 3389 端口	RDP 登录尝试
+非业务时间连接数据库	数据库访问异常
+
+注意：这些行为只是安全告警线索，不能仅凭一个特征就断定主机已经被入侵。
+
+五、Linux 身份日志分析
+网络流量告诉我们：
+
+谁和谁进行了通信。
+
+身份认证日志则可以告诉我们：
+
+谁尝试使用什么账号登录，登录是否成功。
+
+这是两个非常重要的证据来源。
+5.1 查看 Ubuntu 登录日志
+进入 Ubuntu 16.04 靶机（192.168.79.22）。
+
+查看 SSH 和系统认证日志：
+sudo tail -f /var/log/auth.log
+
+
+这个文件通常记录：
+- SSH 登录成功。
+- SSH 登录失败。
+- 用户身份认证。
+- sudo 权限使用。
+- 部分 PAM 认证事件。
+查看最近的登录失败：
+sudo grep "Failed password" /var/log/auth.log
+
+
+查看成功登录：
+sudo grep "Accepted password" /var/log/auth.log
+
+
+查看 SSH 公钥登录：
+sudo grep "Accepted publickey" /var/log/auth.log
+
+
+查看 sudo 使用记录：
+sudo grep "sudo:" /var/log/auth.log
+
+
+5.2 实战：模拟 SSH 登录失败
+在 Kali 中执行：
+ssh fakeuser@192.168.79.22
+
+
+随便输入一个错误密码。
+
+然后进入 Ubuntu，查看：
+sudo tail -n 30 /var/log/auth.log
+
+
+可能看到类似记录：
+Failed password for invalid user fakeuser from 192.168.79.20 port 45120 ssh2
+
+
+逐项解释：
+字段	含义
+Failed password	密码认证失败
+invalid user	用户不存在
+fakeuser	尝试登录的账号
+192.168.79.20	登录请求来源 IP
+45120	客户端临时端口
+ssh2	SSH 协议版本
+
+这条记录能够告诉我们：
+
+Kali（192.168.79.20）尝试通过 SSH 登录 Ubuntu（192.168.79.22），使用的用户名是 fakeuser，但是认证失败。
+
+如果短时间出现大量类似记录，就可能是暴力破解或账号枚举行为。
+5.3 查看登录历史
+last
+
+
+查看登录失败记录：
+sudo lastb
+
+
+查看当前登录用户：
+who
+
+
+查看用户最近登录时间：
+lastlog
+
+
+这几个命令在服务器安全审计中非常实用。
+
+六、Windows 安全日志分析
+企业内网通常有大量 Windows 电脑和 Windows Server。
+
+攻击者如果进入 Windows 域环境，可能尝试：
+- 使用其他员工账号登录。
+- 远程登录服务器。
+- 提升权限。
+- 创建新的用户。
+- 修改安全策略。
+- 访问域控制器。
+Windows 的事件查看器可以帮助我们追踪这些行为。
+6.1 打开 Windows 事件查看器
+按：
+Win + R
+
+
+输入：
+eventvwr.msc
+
+
+进入：
+Windows 日志
+    └── 安全
+
+
+
+
+
+
+
+
+
+
+windowsforensics.net
+
+
+重点关注以下事件 ID：
+事件 ID	含义	安全意义
+4624	登录成功	识别异常登录
+4625	登录失败	识别暴力破解
+4634	注销	分析会话结束
+4648	使用显式凭据登录	关注凭据使用
+4672	特殊权限分配	关注高权限登录
+4720	创建用户	发现异常账号
+4728	添加域全局安全组成员	发现权限变化
+4732	添加本地安全组成员	发现本地权限变化
+7045	安装系统服务	关注可疑持久化行为
+
+特别注意：
+
+4624 不代表一定是攻击，4672 也不代表一定发生了权限提升。
+
+需要结合账号、来源 IP、登录类型、时间和其他事件综合判断。
+6.2 重点：登录类型 Logon Type
+查看 Windows 4624 事件时，有一个非常重要的字段：
+
+Logon Type
+类型	含义
+2	本地交互式登录
+3	网络登录
+4	批处理登录
+5	服务登录
+7	解锁工作站
+8	网络明文身份验证
+9	使用新凭据登录
+10	远程交互式登录，通常是 RDP
+11	缓存凭据交互式登录
+
+例如：
+
+如果发现某个员工账号在凌晨从一台陌生内网 IP 发起 Type 10 登录，就值得进一步调查。
+
+但不要直接把 Type 10 当成攻击，因为正常远程办公也可能产生这种记录。
+6.3 使用 PowerShell 查询安全日志
+以管理员身份打开 PowerShell。
+
+查看最近的登录失败：
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4625
+} -MaxEvents 20
+
+
+查看最近的登录成功：
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4624
+} -MaxEvents 20
+
+
+查看新建用户：
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4720
+} -MaxEvents 20
+
+
+提取事件的 XML 详细信息：
+$event = Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4624
+} -MaxEvents 1
+
+$event.ToXml()
+
+
+这里能够看到账号、登录类型、来源地址等原始事件字段。
+
+七、攻击路径分析：把零散事件串起来
+这是本节课最重要的内容。
+
+单独看一条日志，往往无法判断是否发生了攻击。
+
+但把不同主机、不同时间产生的日志结合起来，就有可能还原攻击过程。
+7.1 模拟一个企业内网攻击场景
+假设企业网络中存在以下设备：
+设备	IP	角色
+Kali	192.168.79.20	模拟攻击者
+Ubuntu	192.168.79.22	Web 服务器
+Windows	192.168.79.1	内网 Windows 主机
+
+假设安全监控系统发现以下事件：
+模拟攻击事件时间线
+1. 14:00 — 内网主机探测
+   
+   192.168.79.20 对多个内网 IP 进行主机发现。
+   可疑侦察
+2. 14:02 — 端口扫描
+   
+   192.168.79.20 对 192.168.79.22 进行多个 TCP 端口探测。
+   可疑扫描
+3. 14:05 — SSH 登录失败
+   
+   Ubuntu 日志发现来自 192.168.79.20 的多个认证失败事件。
+   身份异常
+4. 14:08 — SSH 登录成功
+   
+   假设日志显示某个账号从异常来源成功登录。
+   高风险事件
+5. 14:12 — 高权限操作
+   
+   日志发现该账号使用 sudo 执行了敏感操作。
+   需要调查
+6. 14:15 — 异常内网连接
+   
+   Ubuntu 又与其他内部服务器建立了非预期连接。
+   疑似横向移动
+
+这就是攻击链分析的基本思想。
+
+不是只看某一个数据包，也不是只看某一条登录日志，而是把事件按照时间、来源 IP、目标 IP、账号和行为关联起来。
+7.2 攻击链与 MITRE ATT&CK
+在企业安全运营中，经常会使用 MITRE ATT&CK 框架描述攻击者行为。
+
+常见阶段：
+攻击阶段	ATT&CK 技术示例
+信息收集	Network Service Discovery
+主机发现	Network Service Discovery
+凭据获取	OS Credential Dumping
+横向移动	Remote Services
+权限维持	Create Account
+数据窃取	Exfiltration Over C2 Channel
+
+官方资料：MITRE ATT&CK 官网
+
+这里要理解一个关键概念：
+
+攻击链不是简单的攻击工具列表，而是攻击者在不同阶段采取的行为之间的关系。
+
+同一个行为也可能出现在不同攻击阶段，需要结合具体上下文判断。
+八、Python 编写内网异常登录检测程序
+前面我们学习了如何使用 grep 查找登录失败记录。
+
+现在进一步自动化：编写 Python 程序，分析 Linux 的 /var/log/auth.log，统计每个 IP 的 SSH 登录失败次数。
+
+这也是安全运维和 SOC（安全运营中心）常见的工作。
+8.1 创建实验目录
+在 Kali 执行：
+mkdir -p ~/python-security/lesson35
+cd ~/python-security/lesson35
+
+
+8.2 编写检测程序
+创建文件：
+nano ssh_detect.py
+
+
+输入以下完整代码：
+import reimport sysfrom collections import Counterfrom pathlib import Path# 默认读取 Ubuntu 的认证日志副本LOG_FILE = Path("auth.log")# 失败次数达到这个值就产生告警THRESHOLD = 5# 匹配 SSH 密码认证失败日志PATTERN = re.compile(    r"Failed password for (?:invalid user )?"    r"(\S+) from (\d+\.\d+\.\d+\.\d+)")def analyze_log(log_file):    if not log_file.exists():        print(f"[!] 日志文件不存在: {log_file}")        return    ip_counter = Counter()    user_counter = Counter()    with log_file.open("r", encoding="utf-8", errors="replace") as f:        for line in f:            match = PATTERN.search(line)            if not match:                continue            username = match.group(1)            source_ip = match.group(2)            ip_counter[source_ip] += 1            user_counter[username] += 1    print("\n========== SSH 登录失败分析 ==========")    if not ip_counter:        print("[+] 没有发现匹配的 SSH 密码失败记录")        return    for ip, count in ip_counter.most_common():        print(f"\n来源 IP: {ip}")        print(f"失败次数: {count}")        if count >= THRESHOLD:            print("[ALERT] 高风险：该 IP 存在多次 SSH 登录失败")        else:            print("[INFO] 暂未达到告警阈值")    print("\n========== 异常用户名统计 ==========")    for username, count in user_counter.most_common():        print(f"{username}: {count} 次")
+
+
+
+8.3 获取 Ubuntu 日志
+在 Ubuntu 靶机执行：
+sudo cp /var/log/auth.log /tmp/auth.log
+sudo chmod 644 /tmp/auth.log
+
+
+将日志复制到 Kali：
+scp 用户名@192.168.79.22:/tmp/auth.log ~/python-security/lesson35/auth.log
+
+
+将其中的 用户名 换成 Ubuntu 上实际存在的账号。
+8.4 运行程序
+回到 Kali：
+cd ~/python-security/lesson35
+
+
+运行：
+python ssh_detect.py
+
+
+可能出现：
+========== SSH 登录失败分析 ==========
+
+来源 IP: 192.168.79.20
+失败次数: 8
+[ALERT] 高风险：该 IP 存在多次 SSH 登录失败
+
+========== 异常用户名统计 ==========
+
+fakeuser: 8 次
+
+
+完成
+ 你已经编写了一个简单的 SSH 异常登录检测程序。
+8.5 这个程序还有哪些不足？
+这部分非常重要。
+
+当前程序统计的是整个日志文件中的失败次数，而不是某个时间窗口内的失败次数。
+
+例如：
+- 8 次失败分布在 30 天内，不一定异常。
+- 8 次失败集中在 1 分钟内，就值得重点关注。
+真实安全监控还需要加入：
+1. 时间窗口统计，例如 5 分钟内失败 10 次。
+2. 登录成功与失败关联。
+3. 用户名和来源 IP 关联。
+4. 白名单机制。
+5. 告警记录与事件保存。
+这就是从简单日志分析走向安全监控系统的过程。
+
+九、企业级安全监控系统（SIEM）
+前面我们都是人工执行命令、查看日志。
+
+但是企业可能有：
+- 500 台 Windows 电脑。
+- 100 台 Linux 服务器。
+- 多台数据库服务器。
+- 多台防火墙。
+- 多台交换机。
+- 多个业务系统。
+如果每台机器都手动查看日志，根本忙不过来。
+
+因此企业通常会部署 SIEM。
+SIEMSIEM 全称：
+
+Security Information and Event Management。
+
+它主要解决三个问题：
+1. 收集不同设备产生的安全日志。
+2. 对日志进行关联分析。
+3. 产生安全告警，帮助安全人员调查事件。
+9.1 常见 SIEM 平台
+
+
+
+
+
+
+
+
+
+
+Splunk
+
+商业日志分析平台，可以收集、搜索和关联大量安全日志。
+官方网站
+
+
+
+
+
+
+
+
+
+
+
+
+Elastic Security
+
+可以结合 Elasticsearch、Logstash、Kibana 等组件进行日志分析。
+官方网站
+
+
+
+
+
+
+
+
+
+
+
+
+Wazuh
+
+开源安全监控平台，可以进行日志分析、文件完整性监控、漏洞检测和安全告警。
+官方网站
+
+
+后续如果我们继续深入企业安全监控，我建议专门安排一节 Wazuh 实战，搭建一套真正能够收集 Windows 和 Linux 日志的安全监控系统。
+十、发现攻击后应该怎么处理？
+假设监控系统发现：
+来源 IP：192.168.79.20
+目标 IP：192.168.79.22
+行为：SSH 登录失败 50 次
+时间：5 分钟
+风险：高
+
+
+安全人员不能只看告警，还要进行调查和处置。
+
+推荐流程：
+安全事件响应流程
+1. 发现异常
+
+网络流量、身份日志、安全告警
+
+
+2. 分析事件
+
+来源 IP、目标 IP、账号、时间线
+
+
+3. 判断影响范围
+
+是否登录成功？是否有权限提升？是否横向移动？
+
+
+4. 遏制威胁
+
+隔离受影响主机、限制异常账号和连接
+
+
+5. 清除与恢复
+
+修复漏洞、重置凭据、恢复业务
+
+
+6. 复盘与加固
+
+更新检测规则、完善访问控制、形成报告
+
+
+这里有一个容易忽略的细节：
+
+发现攻击后，不要急着删除日志或者重装系统。
+
+应该先保留证据，包括：
+- 网络抓包文件。
+- Windows 安全事件。
+- Linux 认证日志。
+- 可疑进程信息。
+- 登录会话信息。
+- 文件和系统变更记录。
+否则可能导致无法还原完整攻击路径。
+
+十一、本节课实战作业
+这次不只是看教程，你需要自己完成一次安全监测实验。
+第35课实验进度
+0/8
+
+
+
+[ ] 在 Kali 安装 tcpdump、Wireshark、tshark
+[ ] 捕获 Kali 到 Ubuntu 的 TCP 流量
+[ ] 使用 Nmap 对 Ubuntu 进行端口扫描，并分析 SYN 数据包
+[ ] 在 Ubuntu 查看 /var/log/auth.log
+[ ] 模拟 SSH 登录失败，并找到对应日志
+[ ] 将 Ubuntu 认证日志复制到 Kali
+[ ] 运行 Python SSH 异常登录检测程序
+[ ] 整理一份简单的攻击事件时间线
+重置实验进度
+十二、本节课知识总结
+核心知识	使用工具
+网络流量捕获	tcpdump
+网络数据包分析	Wireshark
+主机发现	Nmap、arp-scan
+Linux 身份日志	auth.log、last、lastb
+Windows 身份日志	Event Viewer、PowerShell
+自动化日志分析	Python
+企业安全监控	SIEM、Wazuh
+攻击路径分析	MITRE ATT&CK
+
+本节课最重要的知识：
+
+网络流量可以告诉我们主机之间发生了什么通信，身份日志可以告诉我们谁在尝试访问系统，主机日志可以告诉我们系统内部发生了什么变化。
+
+把这三类信息结合起来，才能真正还原攻击者的行为路径。
+
+下一课预告
+第36课
+IDS / IPS 入侵检测与防御系统
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+10
+
+
+
+
+
+
+
+
+
+
+
+下一课我们开始学习真正的网络入侵检测系统：
+1. IDS 和 IPS 的区别。
+2. Snort 安装与配置。
+3. Suricata 入侵检测。
+4. 自定义网络攻击检测规则。
+5. 检测端口扫描、异常连接和可疑流量。
+6. 实际验证检测告警。
+这节课会让你从手动抓包分析，进一步进入自动化网络攻击检测。
