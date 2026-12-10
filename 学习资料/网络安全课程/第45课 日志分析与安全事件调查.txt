@@ -1,0 +1,782 @@
+第45课：日志分析与安全事件调查
+核心技术：Syslog、Windows Event Log、SIEM
+
+这一课开始进入安全运营（Security Operations，简称 SecOps）的范畴。
+
+前面第35课我们学习了内网安全监测与攻击路径分析，第43课学习了防火墙，第44课学习了 IDS/IPS。
+
+这几节课实际上可以串联成一个完整的安全防御体系：
+- 防火墙：控制哪些网络流量可以通过。
+- IDS/IPS：发现或阻断可疑网络行为。
+- 日志系统：记录系统、用户和应用程序发生了什么。
+- SIEM：集中收集日志、关联分析、发现安全事件。
+- 安全事件调查：根据日志还原攻击过程，确定影响范围。
+这节课我们不只学习如何查看日志，而是模拟一个真实企业安全运营场景：
+
+攻击者尝试 SSH 暴力破解，同时对 Web 服务进行异常访问，安全人员通过 Linux 日志、Windows 事件日志和 SIEM 思路发现并调查攻击。
+一、日志系统的整体架构
+先理解企业里日志是怎么流动的。
+
+
+
+
+
+
+
+
+iritt.medium.com
+
+
+典型架构：
+Linux服务器 ── Syslog ─────┐
+                           │
+Windows服务器 ─ Event Log ─┤
+                           ├── SIEM平台
+防火墙 ─────── Syslog ─────┤      │
+                           │      ├── 日志检索
+IDS/IPS ────── Syslog ─────┘      ├── 关联分析
+                                  ├── 安全告警
+                                  └── 事件调查
+
+
+这里有三个核心概念：
+技术	作用
+Syslog	日志传输及记录标准、机制
+Windows Event Log	Windows 操作系统事件日志体系
+SIEM	安全信息与事件管理平台
+
+注意：Syslog 和 SIEM 不是同一种东西。Syslog 解决日志记录、传输等问题，SIEM 负责集中管理和安全分析。
+
+二、Linux Syslog 日志系统
+先从你现有的 Ubuntu 16.04 靶机开始。
+
+Linux 系统通常会记录以下信息：
+日志文件	内容
+/var/log/auth.log	SSH 登录、用户认证、sudo
+/var/log/syslog	系统运行及服务日志
+/var/log/kern.log	内核日志
+/var/log/apache2/access.log	Apache 访问日志
+/var/log/apache2/error.log	Apache 错误日志
+
+不同发行版的日志文件位置可能不同。例如 CentOS/Rocky Linux 常见的是 /var/log/secure。
+2.1 Syslog 是什么？
+Syslog 是一套日志消息格式及日志传输机制。
+
+一条典型 Syslog 消息可以包含：
+Dec 10 20:15:32 ubuntu16-04 sshd[1234]:
+Failed password for invalid user admin from 192.168.79.20 port 52144 ssh2
+
+
+可以拆成：
+字段	内容
+时间	Dec 10 20:15:32
+主机	ubuntu16-04
+程序	sshd
+PID	1234
+事件	Failed password
+用户	admin
+来源 IP	192.168.79.20
+来源端口	52144
+
+安全分析最重要的就是从这些字段提取信息。
+2.2 Syslog 的日志级别
+Syslog 定义了 8 个严重程度级别：
+数值	名称	含义
+0	Emergency	系统不可用
+1	Alert	必须立即处理
+2	Critical	严重错误
+3	Error	错误
+4	Warning	警告
+5	Notice	正常但值得注意
+6	Informational	普通信息
+7	Debug	调试信息
+
+注意：数值越小，严重程度越高。
+
+Syslog 还定义了 Facility（设施），用于表示日志来自哪个子系统，例如：
+- auth：认证相关。
+- authpriv：私有认证信息。
+- kern：内核。
+- daemon：系统守护进程。
+- user：用户级进程。
+传统 Syslog 消息通常使用：
+<PRI>消息内容
+
+
+其中：
+\[
+PRI = Facility \times 8 + Severity
+\]
+
+例如：
+<34>sshd authentication failure
+
+
+34 可以拆解为：
+\[
+34 = 4 \times 8 + 2
+\]
+
+即 Facility 为 4（auth），Severity 为 2（Critical）。
+2.3 实验：查看真实 SSH 登录日志
+先在 Ubuntu 靶机（192.168.79.22）执行：
+sudo -i
+
+
+查看最近的 SSH 登录记录：
+grep -i sshd /var/log/auth.log | tail -30
+
+
+只看认证失败：
+grep -i "Failed password" /var/log/auth.log
+
+
+只看认证成功：
+grep -i "Accepted" /var/log/auth.log
+
+
+统计失败登录的来源 IP：
+grep "Failed password" /var/log/auth.log | grep -oE 'from [0-9.]+ ' | sort | uniq -c | sort -nr
+
+
+预期可能得到：
+      8 from 192.168.79.20
+      3 from 192.168.79.30
+
+
+这就能初步发现某个 IP 是否频繁尝试登录。
+
+再看实时日志：
+tail -f /var/log/auth.log
+
+
+保持这个窗口运行。
+
+在 Kali 另开一个终端，尝试访问 Ubuntu 的 SSH：
+ssh nonexistent_user@192.168.79.22
+
+
+输入密码尝试登录，故意输错几次。
+
+回到 Ubuntu 日志窗口，你会看到类似：
+Failed password for invalid user nonexistent_user from 192.168.79.20
+
+
+这就是一次真实的安全事件记录。
+
+这里要理解一个关键问题：
+
+SSH 日志记录的是认证结果，不是攻击者的完整操作过程。
+
+例如：
+- 可以知道哪个 IP 尝试登录。
+- 可以知道尝试登录的用户名。
+- 可以知道登录成功还是失败。
+- 通常不能仅凭这条日志知道攻击者输入的密码。
+所以，安全调查需要关联多个日志来源。
+
+三、Windows Event Log 事件日志
+Windows 也有自己的日志体系，叫 Windows Event Log。
+
+它和 Linux 的 Syslog 类似，都是记录系统运行事件，但实现方式不同。
+
+Windows 常见的日志分类：
+日志分类	内容
+Application	应用程序事件
+System	系统及驱动事件
+Security	登录、账户、权限审计
+Setup	系统安装及配置
+Forwarded Events	从其他计算机转发的事件
+
+3.1 Windows 事件 ID
+Windows 安全审计中有一些非常重要的 Event ID。
+Event ID	含义
+4624	登录成功
+4625	登录失败
+4634	注销
+4648	使用显式凭据尝试登录
+4672	登录获得特殊权限
+4720	创建用户账户
+4726	删除用户账户
+4732	用户加入本地安全组
+1102	安全审计日志被清除
+
+例如：
+
+攻击者连续尝试登录 Windows 服务器。
+
+Windows 会产生多个：
+Event ID: 4625
+
+
+如果某个 IP 在短时间内产生大量 4625 事件，就可能是暴力破解。
+
+注意：4625 并不意味着一定发生了攻击，也可能是正常用户输错密码。必须结合时间、来源 IP、账户和其他事件判断。
+3.2 实验：PowerShell 查询 Windows 登录失败
+在你的 Windows 11 主机上，以管理员身份打开 PowerShell。
+
+查询最近的登录失败：
+Get-WinEvent -FilterHashtable @{LogName='Security';Id=4625} -MaxEvents 20
+
+
+如果没有结果，可能是尚未产生相关事件，也可能是审计策略没有启用。
+
+查看事件详细信息：
+Get-WinEvent -FilterHashtable @{LogName='Security';Id=4625} -MaxEvents 1 | Format-List *
+
+
+查询登录成功：
+Get-WinEvent -FilterHashtable @{LogName='Security';Id=4624} -MaxEvents 10
+
+
+也可以使用图形界面：
+Win + R
+    ↓
+eventvwr.msc
+    ↓
+Windows 日志
+    ↓
+安全
+
+
+
+
+
+
+
+
+
+
+windowsforensics.net
+
+
+3.3 重点：Windows 日志审计策略
+不是所有安全事件都会自动记录。
+
+可以使用：
+auditpol /get /category:*
+
+
+查看当前审计策略。
+
+例如，启用登录成功和失败审计：
+auditpol /set /subcategory:"Logon" /success:enable /failure:enable
+
+
+注意：不同 Windows 系统语言环境下，子类别名称可能不同。可以先用 auditpol /list /subcategory:* 查看实际名称。
+
+这一步非常重要：
+
+没有开启相应审计策略，就可能根本没有对应的安全事件日志。
+
+四、SIEM：安全信息与事件管理
+前面我们分别看到了 Linux 和 Windows 的日志。
+
+但企业环境可能有：
+- 100 台 Linux 服务器。
+- 200 台 Windows 服务器。
+- 20 台防火墙。
+- 多套 Web 系统。
+- 多个 IDS/IPS 设备。
+如果安全人员每天登录几百台服务器，逐个查看日志，显然不现实。
+
+因此需要 SIEM。
+4.1 SIEM 的核心功能
+
+
+
+
+
+
+
+
+medium.com
+
+
+SIEM 主要有五个工作环节：
+1. 日志采集：从 Linux、Windows、防火墙等设备获取日志。
+2. 日志解析：把不同格式的日志转化为统一字段。
+3. 日志归一化：统一时间、IP、用户名、事件类型等。
+4. 关联分析：将多个日志事件关联起来。
+5. 安全告警：发现异常后通知安全人员。
+例如：
+10:01:01 SSH登录失败 192.168.79.20
+10:01:03 SSH登录失败 192.168.79.20
+10:01:05 SSH登录失败 192.168.79.20
+10:01:08 SSH登录失败 192.168.79.20
+10:01:10 SSH登录成功 192.168.79.20
+
+
+单独看每条日志，可能只是普通登录失败或成功。
+
+但是把它们关联起来：
+同一来源 IP
+    +
+短时间大量登录失败
+    +
+随后登录成功
+    ↓
+疑似暴力破解后成功入侵
+
+
+这就是 SIEM 的核心价值：从孤立的日志中发现具有安全意义的事件。
+4.2 常见 SIEM 产品
+
+
+
+
+
+
+
+
+
+
+Wazuh
+
+开源安全监控平台，支持主机日志分析、文件完整性监控、漏洞检测和安全告警。适合实验室学习。
+
+官方网站
+
+
+
+
+
+
+
+
+
+
+
+
+
+Splunk Enterprise Security
+
+商业 SIEM 平台，支持日志搜索、事件关联、告警和安全运营。
+
+官方网站
+
+
+
+
+
+
+
+
+
+
+
+
+
+Elastic Security
+
+基于 Elastic 技术栈，支持日志检索、检测规则和安全事件调查。
+
+官方网站
+
+
+
+这节课先自己实现一个简化版 SIEM，理解底层原理，再接触 Wazuh。
+
+五、动手实验：编写一个简化版 SIEM
+这是本课的重点实验。
+
+我们在 Kali 上编写一个 Python 日志分析程序，读取从 Ubuntu 复制过来的 SSH 认证日志。
+
+实现以下功能：
+1. 解析 SSH 登录失败日志。
+2. 提取来源 IP 和用户名。
+3. 按 IP 统计失败次数。
+4. 发现短时间内大量失败的来源。
+5. 检测失败后又成功登录的情况。
+6. 生成安全告警报告。
+5.1 准备实验环境
+在 Kali 执行：
+mkdir -p ~/python-security/lesson45
+cd ~/python-security/lesson45
+
+
+从 Ubuntu 靶机复制日志：
+scp root@192.168.79.22:/var/log/auth.log ./auth.log
+
+
+如果 SSH 禁止 root 远程登录，可以在 Ubuntu 上复制日志到普通用户可读取的位置，再使用普通账户传输。
+
+例如：
+cp /var/log/auth.log /tmp/auth.log
+chmod 644 /tmp/auth.log
+
+
+然后 Kali 执行：
+scp kali@192.168.79.22:/tmp/auth.log ./auth.log
+
+
+这里的 SSH 用户名请替换成 Ubuntu 上实际存在的普通账户。
+5.2 编写日志分析程序
+创建文件：
+nano ~/python-security/lesson45/siem_analyzer.py
+
+
+写入：
+
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+LOG_FILE = Path("auth.log")
+
+# 同一个 IP 的失败登录达到该阈值就产生告警
+THRESHOLD = 5
+
+# 匹配 SSH 登录失败
+FAILED_PATTERN = re.compile(
+    r"Failed password for (?:invalid user )?(\S+) "
+    r"from ([0-9.]+)"
+)
+
+# 匹配 SSH 登录成功
+SUCCESS_PATTERN = re.compile(
+    r"Accepted \S+ for (\S+) from ([0-9.]+)"
+)
+
+failed_ips = Counter()
+failed_users = defaultdict(Counter)
+success_ips = Counter()
+
+# 保存每个 IP 的事件
+events = defaultdict(list)
+
+if not LOG_FILE.exists():
+    print(f"[ERROR] Log file not found: {LOG_FILE}")
+    sys.exit(1)
+
+with LOG_FILE.open("r", errors="replace") as f:
+    for line in f:
+        failed = FAILED_PATTERN.search(line)
+        success = SUCCESS_PATTERN.search(line)
+
+        if failed:
+            username, ip = failed.groups()
+            failed_ips[ip] += 1
+            failed_users[ip][username] += 1
+            events[ip].append("FAILED")
+
+        elif success:
+            username, ip = success.groups()
+            success_ips[ip] += 1
+            events[ip].append("SUCCESS")
+
+print("=" * 60)
+print("          SECURITY LOG ANALYSIS REPORT")
+print("=" * 60)
+
+print("\n[1] SSH Failed Login Statistics")
+
+for ip, count in failed_ips.most_common():
+    print(f"{ip:18} Failed: {count}")
+
+print("\n[2] Suspicious Source IP Alerts")
+
+alerts = []
+
+for ip, count in failed_ips.items():
+    if count >= THRESHOLD:
+        alerts.append(ip)
+        print(f"[ALERT] {ip} failed {count} times")
+
+if not alerts:
+    print("No brute-force threshold alerts.")
+
+print("\n[3] Successful Login After Failed Attempts")
+
+for ip in failed_ips:
+    if success_ips[ip] > 0:
+        print(
+            f"[WARNING] {ip}: "
+            f"{failed_ips[ip]} failed, "
+            f"{success_ips[ip]} successful"
+        )
+
+print("\n[4] Username Statistics")
+
+for ip, users in failed_users.items():
+    print(f"\nSource IP: {ip}")
+    for username, count in users.most_common():
+        print(f"  {username}: {count}")
+
+print("\n[5] Final Security Assessment")
+
+if alerts:
+    print("[HIGH] Possible SSH brute-force activity detected.")
+else:
+    print("[INFO] No source IP reached the failure threshold.")
+
+print("=" * 60)
+
+
+
+5.3 执行程序
+cd ~/python-security/lesson45
+python siem_analyzer.py
+
+
+预期输出类似：
+============================================================
+          SECURITY LOG ANALYSIS REPORT
+============================================================
+
+[1] SSH Failed Login Statistics
+192.168.79.20     Failed: 8
+
+[2] Suspicious Source IP Alerts
+[ALERT] 192.168.79.20 failed 8 times
+
+[3] Successful Login After Failed Attempts
+[WARNING] 192.168.79.20: 8 failed, 1 successful
+
+[4] Username Statistics
+
+Source IP: 192.168.79.20
+  admin: 5
+  root: 3
+
+[5] Final Security Assessment
+[HIGH] Possible SSH brute-force activity detected.
+
+
+这里的输出是示例，实际数据以你的 auth.log 为准。
+
+注意：这只是教学版 SIEM 检测器。 当前版本统计的是整个日志文件中的累计失败次数，并没有实现真正的时间窗口，也没有验证成功登录是否发生在失败登录之后。下面我们会进一步理解这两个问题。
+
+六、进一步理解：为什么 SIEM 必须做时间关联？
+上面的程序存在一个重要局限：
+
+假设某个 IP 在过去 30 天内失败了 100 次登录，但今天只有一次正常登录。
+
+它会不会被误报？
+
+有可能。
+
+因此，真正的 SIEM 通常会引入时间窗口（Time Window）。
+
+例如：
+检测规则：
+
+同一个来源 IP
+在连续 5 分钟内
+SSH 登录失败次数 >= 5
+触发暴力破解告警
+
+
+可以表示为：
+\[
+Count(IP,\ 5分钟) \geq 5
+\]
+
+再增加一条关联规则：
+同一个 IP：
+
+5 分钟内登录失败 >= 5 次
+随后出现 SSH 登录成功
+触发高优先级安全告警
+
+
+这比单纯统计失败次数更加有价值。
+6.1 SIEM 中的几个重要概念
+概念	含义
+Event	一条日志事件
+Alert	满足检测条件后产生的告警
+Rule	检测规则
+Correlation	多条事件之间的关联分析
+Time Window	事件统计的时间范围
+IOC	威胁情报指标，例如恶意 IP
+False Positive	误报
+False Negative	漏报
+Incident	经过判断需要调查和处置的安全事件
+
+注意区分：
+- Event 不一定是安全事件。
+- Alert 不一定代表真实入侵。
+- Incident 是需要进一步调查和处置的安全事件。
+
+七、真实企业安全事件调查流程
+假设企业 SIEM 产生了一条告警：
+安全事件告警
+High
+
+SSH Brute Force
+
+字段	检测结果
+来源 IP	192.168.79.20
+目标服务器	192.168.79.22
+目标账户	root
+失败次数	15
+时间范围	5 分钟
+后续登录	存在成功记录
+风险判断	疑似暴力破解成功
+
+
+安全人员接下来应该做什么？
+第一步：确认攻击来源
+检查：
+grep "192.168.79.20" /var/log/auth.log
+
+
+查看该 IP 的全部认证活动。
+第二步：确认是否成功登录
+grep "Accepted" /var/log/auth.log
+
+
+找到对应来源 IP 的成功认证记录。
+第三步：调查登录后的行为
+重点检查：
+grep "sudo:" /var/log/auth.log
+
+
+查看是否执行过 sudo。
+
+检查系统登录记录：
+last -ai
+
+
+查看当前登录用户：
+who
+
+
+查看当前运行进程：
+ps aux --sort=-%cpu | head -20
+
+
+检查最近修改的系统文件时，还可以结合文件完整性监控和系统审计日志。
+第四步：判断影响范围
+需要回答：
+1. 攻击者是否成功登录？
+2. 使用了哪个账户？
+3. 是否获得 root 权限？
+4. 是否创建了新账户？
+5. 是否修改了 SSH 配置？
+6. 是否安装了可疑程序？
+7. 是否访问了其他内部服务器？
+第五步：处置和恢复
+根据调查结果采取措施：
+- 阻断恶意来源 IP。
+- 禁用或重置被盗用账户。
+- 撤销可疑 SSH 密钥。
+- 修复弱密码问题。
+- 检查并恢复被修改的文件。
+- 保留证据和日志。
+- 复核是否还有其他受影响主机。
+特别注意：不能只看到攻击 IP 就直接认定它是攻击者。企业还需要考虑 NAT、代理、跳板机和合法运维来源。
+
+八、SIEM 与 IDS/IPS 有什么区别？
+结合上一课第44课，这个问题非常重要。
+对比	IDS/IPS	SIEM
+主要目的	发现或阻断网络攻击	集中分析安全事件
+数据来源	网络流量、协议	系统、应用、网络、安全设备日志
+分析范围	通常偏向网络行为	跨主机、跨设备关联
+实时阻断	IPS 可以	通常不是主要职责
+关联分析	可以有	核心能力之一
+典型产品	Suricata、Snort	Wazuh、Splunk、Elastic Security
+
+举个例子：
+攻击者扫描企业服务器
+        ↓
+Suricata 检测到端口扫描
+        ↓
+防火墙记录来源 IP
+        ↓
+Linux SSH 记录认证失败
+        ↓
+Windows 记录登录失败
+        ↓
+SIEM 汇总并关联
+        ↓
+产生安全事件告警
+        ↓
+安全人员调查
+
+
+这就是企业安全运营中心（SOC）的一条典型工作链。
+
+九、本课知识总结
+第45课知识检查
+1. Syslog 的 PRI 字段由什么组成？
+
+Facility × 8 + Severity
+
+IP 地址 + 端口
+
+时间戳 + PID
+
+回答正确
+
+PRI = Facility × 8 + Severity。
+
+
+
+2. Windows 登录失败对应哪个 Event ID？
+
+4624
+
+4625
+
+1102
+
+回答正确
+
+4625 是登录失败，4624 是登录成功。
+
+
+
+3. SIEM 最核心的价值是什么？
+
+直接替代防火墙
+
+集中采集并关联分析安全日志
+
+自动修复所有漏洞
+
+回答正确
+
+SIEM 通过多来源日志关联发现安全事件。
+
+
+
+4. 同一 IP 五分钟内失败 10 次，随后成功登录，最合理的处理是什么？
+
+立即认定服务器已经被攻陷
+
+结合账户、来源和登录后行为进一步调查
+
+直接删除所有日志
+
+回答正确
+
+这属于高风险告警，需要进一步确认是否真实入侵。
+
+
+提交答案4 / 4 正确
+
+十、建议的实际学习路线
+这节课先掌握了日志的基本结构、查询和关联分析。下一步建议在你的实验环境中安装 Wazuh，构建一个真正的集中式日志监控平台：
+
+
+
+
+
+
+
+
+aisecurity.es
+
+
+计划使用：
+机器	用途
+Kali 192.168.79.20	安全测试与日志分析
+Ubuntu 192.168.79.22	Linux 日志采集端
+Windows 11 主机	Windows 事件日志采集端
+Wazuh Server	SIEM 管理和告警分析
+
+这样就可以真正看到 Linux、Windows 两种操作系统的日志如何汇总到同一个平台，并且通过统一规则产生安全告警。
+
+下一步建议：先完成本课 Linux 和 Windows 的日志查询实验，确认两边都能产生真实日志，再搭建 Wazuh。

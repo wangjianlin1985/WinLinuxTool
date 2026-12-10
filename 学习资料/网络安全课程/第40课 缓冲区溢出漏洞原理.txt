@@ -1,0 +1,703 @@
+第40课：缓冲区溢出漏洞原理
+网络安全实战课程
+ 第40 / 60课
+
+
+本节课非常重要。前面第37课学习了 C 语言指针、内存布局、栈和堆，第38课学习了汇编指令和函数调用，第39课学习了 GDB、Ghidra、程序逆向。
+
+今天把这些知识串起来，学习一个经典的安全漏洞：Buffer Overflow（缓冲区溢出）。
+
+缓冲区溢出是很多传统软件漏洞的根源之一。它不仅涉及 C 语言，还涉及 CPU 寄存器、栈帧、函数返回地址、内存保护机制。
+
+本节课使用你现有的 Kali 环境进行实验。
+一、什么是缓冲区溢出？
+先看一个最简单的 C 语言程序：
+#include <stdio.h>
+#include <string.h>
+
+int main()
+{
+    char name[8];
+
+    strcpy(name, "ABCDEFGHIJKLM");
+
+    printf("name = %s\n", name);
+
+    return 0;
+}
+
+
+这里：
+char name[8];
+
+
+表示在内存中分配一个 8 字节的字符数组。
+
+但是：
+strcpy(name, "ABCDEFGHIJKLM");
+
+
+向数组写入了 13 个字符，再加上字符串末尾的 \0，总共需要 14 字节。
+正常情况下：8 字节缓冲区
+A
+
+B
+
+C
+
+D
+
+E
+
+F
+
+G
+
+H
+
+
+8 个字节，全部属于 name 数组。
+
+实际写入：14 字节
+A
+
+B
+
+C
+
+D
+
+E
+
+F
+
+G
+
+H
+
+I
+
+J
+
+K
+
+L
+
+M
+
+\0
+
+
+绿色：数组范围
+
+橙色：超出数组范围，覆盖相邻内存的风险
+
+这就叫缓冲区溢出。
+
+注意：C 语言不会自动帮你检查 strcpy() 的目标缓冲区是否足够大。
+
+核心问题：程序写入的数据超出了目标缓冲区的边界，可能破坏其他内存数据。
+二、栈溢出到底会破坏什么？
+这是本节课最重要的内容。
+
+先回忆第38课的函数调用机制。
+
+当 CPU 执行：
+call function
+
+
+会把下一条指令的地址（返回地址）压入栈中，然后跳转到函数。
+
+假设函数内部有一个局部数组：
+void test()
+{
+    char buffer[16];
+}
+
+
+在典型的 x86-64 函数栈帧中，内存布局可能是这样的：
+典型 x86-64 栈帧示意图
+
+高地址
+返回地址
+Return Address
+函数执行 ret 时，CPU 会使用这个地址继续执行。
+保存的 RBP（可能存在）
+调用者的栈帧相关信息。
+局部缓冲区
+buffer[16]
+程序允许写入的 16 字节区域。
+低地址
+
+注：这是便于理解的典型布局，并非所有编译器、函数都采用完全相同的排列。
+
+假设程序没有进行长度检查，攻击者向 buffer 写入大量数据，就可能依次覆盖：
+1. 缓冲区本身。
+2. 保存的 RBP。
+3. 函数返回地址。
+最危险的情况就是返回地址被破坏。
+1. 为什么修改返回地址很危险？
+回忆第38课的 ret 指令。
+
+在 x86-64 中，典型情况下：
+ret
+
+
+相当于从栈顶取出一个地址，放入 RIP 寄存器。
+
+也就是：
+RIP = [RSP]
+RSP = RSP + 8
+
+
+如果栈上的返回地址已经被覆盖，CPU 就可能跳转到错误的位置。
+
+这可能导致：
+- 程序崩溃。
+- 程序执行流程异常。
+- 在满足特定条件时，造成非预期代码执行。
+这就是栈缓冲区溢出的核心危险。
+三、实战实验：亲手制造一次栈缓冲区溢出
+我们在 Kali 中编译一个存在漏洞的 C 程序，然后使用 GDB 观察栈内存变化。
+1. 创建实验目录
+mkdir -p ~/python-security/lesson40
+cd ~/python-security/lesson40
+
+
+创建漏洞程序：
+nano overflow.c
+
+
+输入：
+#include <stdio.h>
+#include <string.h>
+
+void vulnerable(char *input)
+{
+    char buffer[16];
+
+    printf("buffer 地址：%p\n", (void *)buffer);
+
+    // 漏洞：不检查输入长度
+    strcpy(buffer, input);
+
+    printf("接收到的数据：%s\n", buffer);
+}
+
+int main(int argc, char *argv[])
+{
+    if (argc < 2) {
+        printf("用法：%s <数据>\n", argv[0]);
+        return 1;
+    }
+
+    vulnerable(argv[1]);
+
+    printf("程序正常返回\n");
+
+    return 0;
+}
+
+
+2. 编译程序
+为了方便我们在 GDB 中观察传统栈帧，本次实验暂时关闭栈保护，并保留帧指针：
+gcc -g -O0 \
+-fno-stack-protector \
+-fno-omit-frame-pointer \
+-no-pie \
+overflow.c -o overflow
+
+
+这里几个参数非常重要：
+参数	作用
+-g	生成调试信息
+-O0	关闭优化
+-fno-stack-protector	关闭栈保护金丝雀
+-fno-omit-frame-pointer	保留 RBP 帧指针
+-no-pie	关闭 PIE，便于观察固定代码地址
+
+注意：这些参数仅用于隔离的本地教学实验，不应该用于生产程序。
+3. 正常运行
+./overflow hello
+
+
+预期结果：
+buffer 地址：0x...
+接收到的数据：hello
+程序正常返回
+
+
+这说明正常长度的数据没有问题。
+4. 输入超长数据
+先输入 80 个 A：
+./overflow $(python3 -c 'print("A"*80)')
+
+
+你可能会看到：
+buffer 地址：0x...
+接收到的数据：AAAAAAAAAAAAAAAA...
+Segmentation fault
+
+
+为什么？
+
+因为 buffer 只有 16 字节，但我们输入了 80 个 A。
+
+strcpy() 不会知道目标数组只有 16 字节，它会继续写入相邻内存。
+
+最终破坏了函数栈帧，程序在返回时可能访问非法地址。
+关键知识
+这里不是 CPU 主动发现了缓冲区溢出，而是 C 语言程序没有进行边界检查，导致 CPU 按照程序给出的内存地址继续执行写入操作。
+
+四、使用 GDB 观察栈溢出
+现在进入最关键的环节：亲眼看看栈里面发生了什么。
+1. 启动 GDB
+gdb ./overflow
+
+
+在 GDB 中输入：
+disassemble vulnerable
+
+
+你会看到类似这样的汇编指令：
+push rbp
+mov rbp,rsp
+sub rsp,0x20
+
+
+解释一下：
+指令	作用
+push rbp	保存调用者的 RBP
+mov rbp,rsp	建立当前栈帧
+sub rsp,0x20	为局部变量和对齐预留空间
+
+这里的 0x20 是 32 字节。
+
+虽然我们定义的是：
+char buffer[16];
+
+
+但编译器可能为栈帧对齐和其他需要预留更多空间。
+
+所以不要认为缓冲区一定紧挨着返回地址。
+2. 设置断点
+break vulnerable
+
+
+然后输入：
+run hello
+
+
+程序停在函数入口。
+
+查看寄存器：
+info registers rsp rbp rip
+
+
+其中：
+- RSP：当前栈顶地址。
+- RBP：当前栈帧基址。
+- RIP：下一条要执行的指令地址。
+3. 单步执行
+next
+next
+next
+
+
+然后观察栈内存：
+x/32gx $rsp
+
+
+这里：
+- x：查看内存。
+- 32：查看 32 个单位。
+- g：每个单位 8 字节。
+- x：以十六进制显示。
+也可以使用：
+x/64bx $rsp
+
+
+每次查看 64 个字节。
+4. 观察输入数据
+重新运行：
+run AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+
+
+如果程序发生崩溃：
+info registers rip rsp rbp
+
+
+重点观察 RIP。
+
+如果 RIP 出现类似：
+0x4141414141414141
+
+
+就说明返回地址已经被输入数据覆盖。
+
+为什么是 41？
+
+因为：
+A 的 ASCII 十六进制编码 = 0x41
+
+
+8 个 A 就可能组成：
+0x4141414141414141
+
+
+这就直观证明了：
+
+攻击者控制的输入数据，已经影响了 CPU 的程序执行地址。
+
+具体覆盖偏移会受到编译器、栈帧布局和运行环境影响，不应把某个固定字节数当成通用规律。
+
+五、为什么缓冲区溢出可能导致代码执行？
+这里我们把前面几课的知识联系起来。
+
+正常情况下：
+正常函数调用流程
+1. 执行 call vulnerable
+2. CPU 保存返回地址
+3. 进入 vulnerable 函数
+4. 执行函数内部代码
+5. 执行 ret，恢复返回地址
+6. 继续执行调用者后面的代码
+
+发生溢出以后：
+异常函数返回流程
+1. 攻击者控制输入数据
+2. 输入数据超出缓冲区边界
+3. 相邻栈数据被覆盖
+4. 返回地址可能被破坏
+5. ret 使用被破坏的返回地址
+6. 程序可能崩溃，或者在特定条件下执行非预期代码
+
+这里有一个重要问题：
+
+为什么覆盖返回地址就可能执行代码？
+
+因为 CPU 并不知道这个地址究竟是不是程序原本打算返回的位置。
+
+CPU 只负责按照 RIP 指向的地址取指令执行。
+
+这也是传统栈溢出漏洞能够造成严重后果的根本原因。
+
+不过，现代操作系统和编译器已经加入了多层防护。
+
+六、现代操作系统的五大内存保护机制
+这一部分非常重要。实际安全测试中，你不能只会发现溢出，还要理解为什么有些溢出无法进一步造成代码执行。
+1. Stack Canary（栈金丝雀）
+
+
+
+
+
+
+
+
+blog.talosintelligence.com
+
+
+编译器在栈帧中放置一个特殊值，称为 Canary。
+
+函数执行前后会检查这个值有没有被修改。
+
+大致流程：
+进入函数
+   ↓
+保存 Canary
+   ↓
+执行函数代码
+   ↓
+检查 Canary
+   ↓
+是否被修改？
+   ├── 否：正常返回
+   └── 是：终止程序
+
+
+如果溢出破坏了 Canary，程序通常会触发：
+*** stack smashing detected ***
+
+
+Linux GCC 编译时可以使用：
+-fstack-protector
+
+
+或者：
+-fstack-protector-strong
+
+
+后者覆盖更多需要保护的函数。
+2. NX（No-eXecute）
+NX 是不可执行内存保护。
+
+它的核心思想是：
+
+数据内存可以存储数据，但不允许 CPU 把它当作指令执行。
+
+例如：
+内存区域	典型权限
+代码段	读、执行
+数据段	读、写
+堆	读、写
+栈	读、写，不可执行
+
+这样即使攻击者把数据写入栈，也不能简单地让 CPU 直接执行栈上的数据。
+3. ASLR（地址空间布局随机化）
+ASLR 会随机化进程内存区域的地址布局。
+
+例如：
+第一次运行：
+
+栈地址：0x7fffffffd000
+
+第二次运行：
+
+栈地址：0x7fffffff9000
+
+
+上面的地址仅用于说明原理。
+
+这样攻击者就很难提前准确预测：
+- 栈地址
+- 堆地址
+- 共享库地址
+Linux 查看 ASLR：
+cat /proc/sys/kernel/randomize_va_space
+
+
+一般：
+值	含义
+0	关闭 ASLR
+1	部分随机化
+2	完整随机化
+
+4. PIE（Position Independent Executable）
+PIE 是位置无关可执行文件。
+
+它允许程序主体的代码段也参与地址随机化。
+
+可以理解为：
+- ASLR：操作系统负责随机化内存布局。
+- PIE：让主程序能够适应随机化后的加载地址。
+5. RELRO
+RELRO 是 ELF 二进制文件的一种保护机制。
+
+它主要保护程序的动态链接相关数据结构，特别是 GOT 等区域，减少这些位置被非法修改的风险。
+
+分为：
+- Partial RELRO
+- Full RELRO
+Full RELRO 会结合立即绑定，使相关 GOT 区域在重定位后变为只读。
+
+七、实战：检查程序是否启用了内存保护
+我们不只学习概念，还要亲自检查 ELF 文件。
+
+先安装检查工具：
+sudo apt update
+sudo apt install checksec -y
+
+
+检查刚才编译的程序：
+checksec --file=./overflow
+
+
+因为刚才编译时关闭了 Canary 和 PIE，所以应该能看到相应的保护缺失。
+
+接下来编译一个开启保护的版本：
+gcc -g -O2 \
+-fstack-protector-strong \
+-fPIE -pie \
+-Wl,-z,relro,-z,now \
+-Wl,-z,noexecstack \
+overflow.c -o overflow_safe
+
+
+再次检查：
+checksec --file=./overflow_safe
+
+
+理想情况下可以看到：
+保护机制	预期状态
+Canary	Enabled
+NX	Enabled
+PIE	Enabled
+RELRO	Full RELRO
+
+注意：即使开启这些保护，原来的 strcpy() 仍然是有缺陷的。保护机制只能提高利用难度，不能代替正确的边界检查。
+八、如何从根本上修复缓冲区溢出？
+前面我们发现了漏洞：
+strcpy(buffer, input);
+
+
+问题是它不会检查目标数组的容量。
+
+一种修复方式是使用 snprintf()：
+#include <stdio.h>
+
+void safe_function(char *input)
+{
+    char buffer[16];
+
+    snprintf(buffer, sizeof(buffer), "%s", input);
+
+    printf("接收到的数据：%s\n", buffer);
+}
+
+
+这里：
+sizeof(buffer)
+
+
+返回 16。
+
+snprintf() 最多写入 15 个有效字符，并保留一个字节存放字符串结束符 \0。
+
+另外，也可以在复制之前进行长度检查：
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char *argv[])
+{
+    char buffer[16];
+
+    if (argc < 2)
+        return 1;
+
+    if (strlen(argv[1]) >= sizeof(buffer)) {
+        printf("输入过长，拒绝处理！\n");
+        return 1;
+    }
+
+    memcpy(buffer, argv[1], strlen(argv[1]) + 1);
+
+    printf("%s\n", buffer);
+
+    return 0;
+}
+
+
+这里需要特别注意：strncpy() 并不是万能的安全替代品，因为它在截断时不一定自动添加字符串结束符。
+企业开发中的防护建议
+防护措施	目的
+输入长度检查	避免越界写入
+安全的字符串处理	减少不安全 API 使用
+Stack Canary	检测部分栈破坏
+NX	阻止数据区域直接执行
+ASLR	随机化内存地址
+PIE	支持主程序地址随机化
+Full RELRO	保护动态链接相关数据
+
+
+九、本节课知识总结
+今天我们实际上把 C 语言、汇编、CPU、操作系统四个层面的知识联系起来了。
+缓冲区溢出的完整知识链
+C 语言数组
+
+buffer[16]
+
+
+不安全的内存复制
+
+strcpy() 超出数组边界
+
+
+破坏栈帧
+
+覆盖局部数据、保存的 RBP、返回地址等
+
+
+影响 CPU 执行流程
+
+ret → RIP
+
+
+内存保护机制
+
+Canary / NX / ASLR / PIE / RELRO
+
+
+本节课需要掌握的指令和知识
+名称	作用
+strcpy()	不检查目标缓冲区容量的字符串复制
+memcpy()	按指定长度复制内存
+snprintf()	限定输出缓冲区容量
+ret	从栈中取出返回地址
+RSP	栈指针
+RBP	帧指针
+RIP	指令指针
+Canary	栈破坏检测
+NX	不可执行内存
+ASLR	地址空间随机化
+PIE	位置无关可执行文件
+RELRO	动态链接相关数据保护
+
+十、课后思考题
+第40课知识测验
+4/4 已作答
+
+1. char buffer[16]，使用 strcpy() 复制 40 个字符，最直接的问题是什么？
+
+CPU 自动扩展数组
+
+写入超出数组边界
+
+自动触发 ASLR
+
+回答正确
+
+C 语言不会自动扩展数组，超出边界的写入可能破坏相邻内存。
+
+
+
+2. x86-64 中执行 ret 指令，主要从哪里取得返回地址？
+
+RBP
+
+RAX
+
+RSP 指向的栈顶
+
+回答正确
+
+典型 ret 操作从 RSP 指向的位置取出 8 字节地址并装入 RIP。
+
+
+
+3. NX 保护主要解决什么问题？
+
+禁止数据内存直接执行指令
+
+防止所有内存越界写入
+
+随机化函数参数
+
+回答正确
+
+NX 限制内存区域的执行权限，但不阻止溢出本身。
+
+
+
+4. ASLR 的主要作用是什么？
+
+检查字符串长度
+
+随机化内存地址布局
+
+保护 GOT 只读
+
+回答正确
+
+ASLR 通过地址随机化增加攻击者预测内存地址的难度。
+
+
+得分：100/100
+重新测试
+下一课预告：
+
+第41课：Shellcode 与代码注入原理。
+
+我们将继续研究程序内存中的机器指令、代码执行原理，以及现代系统为什么会使用 NX、ASLR 等机制防御代码注入。
+
+这节课学透之后，你就能真正理解传统栈溢出漏洞从产生、破坏内存到触发异常的整个过程。

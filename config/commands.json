@@ -1418,6 +1418,15 @@
           "stream": false
         },
         {
+          "name": "打开组策略编辑器",
+          "cmd": "gpedit.msc",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
           "name": "Windows事件查看器",
           "cmd": "eventvwr.msc",
           "params": "",
@@ -1429,6 +1438,15 @@
         {
           "name": "检查审计策略",
           "cmd": "auditpol /get /category:*",
+          "params": "",
+          "desc": "可以用系统的powershell环境执行",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
+          "name": "启用登录成功失败审计",
+          "cmd": "auditpol /set /subcategory:\"登录\" /success:enable /failure:enable",
           "params": "",
           "desc": "",
           "shell": "powershell",

@@ -1,0 +1,604 @@
+第44课：入侵检测与网络安全监控
+本课核心：IDS、IPS、Suricata
+
+前面第43课我们学习了防火墙（iptables、nftables），解决的是网络访问控制问题。
+
+这一课继续往下学习：如何发现网络中正在发生的攻击？如何识别 SQL 注入、端口扫描、暴力破解等行为？如何实时产生安全告警，甚至自动阻断攻击？
+
+这就是入侵检测与网络安全监控系统要解决的问题。
+
+本课我们以你的 Kali 和 Ubuntu DVWA 靶场为基础，搭建一个真实的网络入侵检测实验环境。
+一、IDS、IPS 到底是什么？
+先理解三个概念。
+1. IDS：入侵检测系统
+IDS（Intrusion Detection System），入侵检测系统。
+
+主要作用是：
+- 监听网络流量。
+- 分析网络数据包。
+- 识别攻击特征。
+- 发现异常行为。
+- 产生安全告警。
+例如，攻击者向你的 Web 网站发送：
+GET /dvwa/vulnerabilities/sqli/?id=1' UNION SELECT username,password FROM users-- HTTP/1.1
+Host: 192.168.79.22:8080
+
+
+IDS 可以分析 HTTP 请求，发现其中存在 SQL 注入攻击特征，然后产生告警。
+
+注意：IDS 默认是被动检测，发现攻击后通常不会直接阻断数据包。
+
+
+
+
+
+
+
+
+slideshare.net
+
+
+2. IPS：入侵防御系统
+IPS（Intrusion Prevention System），入侵防御系统。
+
+与 IDS 最大的区别：
+
+IPS 不仅检测攻击，还可以主动阻断攻击流量。
+
+例如：
+
+攻击者：
+192.168.79.100
+
+
+目标服务器：
+192.168.79.22
+
+
+攻击者尝试 SQL 注入。
+
+IPS 检测到恶意请求后，可以直接丢弃数据包，使请求无法到达 Web 服务器。
+
+
+
+
+
+
+
+
+ntop.org
+
+
+3. IDS 和 IPS 的区别
+对比	IDS	IPS
+主要功能	检测攻击	检测并阻断攻击
+工作方式	被动监听	通常串联在网络链路中
+是否阻断流量	默认不阻断	可以阻断
+主要输出	安全告警	告警及阻断动作
+部署位置	网络旁路或主机	网络链路或主机
+
+这里还有一个重要概念：
+
+IDS 和 IPS 不一定是两套完全不同的软件。
+
+例如 Suricata 就同时支持 IDS 和 IPS 模式。
+
+二、Suricata 是什么？
+
+
+
+
+
+
+
+
+
+
+Suricata
+
+开源网络威胁检测引擎
+
+支持 IDS、IPS、网络安全监控和协议分析。
+
+官方网站 · 官方文档
+
+
+Suricata 可以理解成一个非常强大的网络流量分析引擎。
+
+它具有以下能力：
+1. 检测端口扫描。
+2. 检测 SQL 注入。
+3. 检测 XSS 攻击。
+4. 检测恶意 HTTP 请求。
+5. 检测恶意软件通信。
+6. 分析 DNS 请求。
+7. 分析 TLS 流量。
+8. 记录网络通信行为。
+9. 产生实时安全告警。
+它的工作过程：
+网络数据包
+
+HTTP、TCP、UDP、DNS 等
+
+Suricata 数据包捕获
+
+监听网络接口，接收流量
+
+协议解析与规则匹配
+
+分析 HTTP、DNS、TCP 等协议
+
+正常流量
+
+继续监控
+
+
+匹配攻击规则
+
+产生告警或阻断
+
+
+
+
+三、实验环境规划
+使用我们之前搭建的实验环境：
+设备	IP	作用
+Kali Linux	192.168.79.20	Suricata 检测端
+Ubuntu 16.04	192.168.79.22	DVWA 靶场
+DVWA	8080 端口	Web 应用
+
+
+
+
+
+
+5.0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Use two fingers to move the map
+Use ctrl + scroll to zoom the map
+
+
+
+
+
+Kali Linux 实验节点Software company已关闭
+
+
+Ubuntu DVWA 实验节点5.0
+
+
+
+
+
+
+
+
+
+
+
+本次实验采用 IDS 被动检测模式。
+
+特别注意：Kali 监听自己的 eth0，可以检测 Kali 自己与 Ubuntu 之间的通信。但是 VMware 的虚拟交换机通常不会把其他虚拟机之间的所有单播流量转发给 Kali。因此，这还不是整个网段的完整监控。
+
+真正的企业网络 IDS 通常需要配置交换机镜像端口（SPAN）、网络 TAP 或其他流量采集方式。
+
+四、安装 Suricata
+以下命令全部在 Kali 执行。
+1. 安装软件
+sudo apt update
+sudo apt install -y suricata suricata-update jq
+
+
+检查版本：
+suricata --build-info
+
+
+查看配置文件：
+ls -l /etc/suricata/suricata.yaml
+
+
+查看网络接口：
+ip -br addr
+
+
+应该能看到：
+eth0    UP    192.168.79.20/24
+
+
+2. 更新攻击检测规则
+Suricata 本身是检测引擎，具体识别哪些攻击，主要依赖规则库。
+
+可以把规则理解成：
+一套告诉 Suricata 什么网络行为属于可疑行为的检测条件。
+
+更新规则：
+sudo suricata-update
+
+
+检查规则文件：
+ls -lh /var/lib/suricata/rules/
+
+
+通常会看到：
+suricata.rules
+
+
+这个规则文件中包含大量检测规则。
+
+例如，规则可以检测：
+- SQL 注入特征。
+- 恶意软件通信。
+- 网络扫描行为。
+- 可疑 DNS 请求。
+- Web 攻击行为。
+3. 配置 HOME_NET
+打开配置文件：
+sudo nano /etc/suricata/suricata.yaml
+
+
+找到：
+vars:
+  address-groups:
+    HOME_NET: "[192.168.0.0/16]"
+    EXTERNAL_NET: "!$HOME_NET"
+
+
+将 HOME_NET 修改为：
+vars:
+  address-groups:
+    HOME_NET: "[192.168.79.0/24]"
+    EXTERNAL_NET: "!$HOME_NET"
+
+
+解释：
+- HOME_NET：你需要保护的内部网络。
+- EXTERNAL_NET：内部网络之外的网络。
+这里把整个 192.168.79.0/24 定义为受保护的网络。
+
+保存退出。
+4. 检查配置文件
+执行：
+sudo suricata -T -c /etc/suricata/suricata.yaml
+
+
+如果配置正确，应该看到类似：
+Configuration provided was successfully loaded.
+
+
+这一步非常重要。
+
+因为 Suricata 配置文件中有很多参数，如果配置错误，可能导致检测规则无法加载。
+
+五、实战：使用 Suricata 检测 SQL 注入
+现在开始真正的实验。
+
+我们不只使用现成规则，还自己编写一条检测规则。
+
+这样才能理解 IDS 的底层工作原理。
+1. 创建实验目录
+mkdir -p ~/python-security/lesson44
+cd ~/python-security/lesson44
+
+
+创建规则文件：
+sudo nano /etc/suricata/rules/local.rules
+
+
+写入以下规则：
+alert http any any -> $HOME_NET any (msg:"LOCAL SQL Injection UNION SELECT"; flow:established,to_server; http.uri; content:"UNION"; nocase; content:"SELECT"; nocase; distance:0; within:100; sid:1000001; rev:1;)
+
+
+解释一下：
+
+这是本课非常重要的一部分。
+
+Suricata 规则通常具有以下结构：
+动作 协议 源IP 源端口 -> 目标IP 目标端口 (规则选项)
+
+
+逐项解释：
+参数	作用
+alert	发现匹配流量后产生告警
+http	HTTP 应用层协议
+any any	任意源 IP 和源端口
+->	流量方向
+$HOME_NET	受保护网络
+flow	流连接状态条件
+http.uri	检查 HTTP URI
+content	查找指定字符串
+nocase	忽略大小写
+sid	规则唯一编号
+rev	规则版本
+
+其中：
+content:"UNION"
+content:"SELECT"
+
+
+表示检测 URI 中是否同时存在 UNION 和 SELECT 特征。
+
+注意：这只是一个教学检测规则，不代表完整 SQL 注入检测。它可能漏报，也可能误报。
+2. 加载自定义规则
+打开配置文件：
+sudo nano /etc/suricata/suricata.yaml
+
+
+找到：
+rule-files:
+  - suricata.rules
+
+
+修改为：
+rule-files:
+  - suricata.rules
+  - /etc/suricata/rules/local.rules
+
+
+检查配置：
+sudo suricata -T -c /etc/suricata/suricata.yaml
+
+
+如果没有错误，说明规则已经可以加载。
+3. 启动 IDS
+先检查 eth0：
+ip link show eth0
+
+
+启动 Suricata：
+sudo suricata -c /etc/suricata/suricata.yaml -i eth0
+
+
+这里：
+- -c：指定配置文件。
+- -i：指定监听的网络接口。
+- eth0：Kali 的网络接口。
+此时 Suricata 开始监听网络流量。
+
+建议先在一个终端运行 Suricata，另开一个终端观察日志。
+4. 观察告警日志
+Suricata 默认会生成：
+/var/log/suricata/fast.log
+/var/log/suricata/eve.json
+
+
+查看告警：
+sudo tail -f /var/log/suricata/fast.log
+
+
+或者：
+sudo tail -f /var/log/suricata/eve.json
+
+
+
+六、从 Kali 发起 SQL 注入测试
+现在另开一个 Kali 终端。
+
+执行：
+curl -i "http://192.168.79.22:8080/dvwa/vulnerabilities/sqli/?id=1%20UNION%20SELECT%20username,password%20FROM%20users&Submit=Submit"
+
+
+这个请求包含：
+UNION SELECT username,password FROM users
+
+
+我们希望 Suricata 检测到 URI 中的：
+UNION SELECT
+
+
+回到日志终端：
+sudo tail -f /var/log/suricata/fast.log
+
+
+预期出现类似告警：
+[**] [1:1000001:1] LOCAL SQL Injection UNION SELECT [**]
+
+
+这说明：
+检测成功
+Suricata 已经识别到了我们定义的 SQL 注入特征。
+
+注意：检测成功并不代表 SQL 注入一定执行成功。IDS 检测的是网络行为特征，不是数据库执行结果。
+
+七、实战：检测 Nmap 端口扫描
+除了 Web 攻击，我们还可以检测网络扫描行为。
+1. 编写端口扫描检测规则
+编辑：
+sudo nano /etc/suricata/rules/local.rules
+
+
+追加：
+alert tcp any any -> $HOME_NET any (msg:"LOCAL TCP SYN Port Scan"; flags:S; threshold:type both, track by_src, count 10, seconds 5; sid:1000002; rev:1;)
+
+
+解释：
+flags:S
+
+
+表示只关注 TCP SYN 标志位。
+
+正常 TCP 三次握手：
+客户端发送 SYN
+服务端返回 SYN + ACK
+客户端返回 ACK
+TCP 连接建立。
+
+而 Nmap 的 SYN 扫描会大量发送 SYN 探测包。
+
+这里：
+threshold:type both, track by_src, count 10, seconds 5
+
+
+表示：
+
+同一个源 IP 在5秒内达到10次匹配，触发告警。
+2. 重新加载 Suricata
+先停止当前 Suricata（按 Ctrl+C）。
+
+然后重新执行：
+sudo suricata -T -c /etc/suricata/suricata.yaml
+
+
+启动：
+sudo suricata -c /etc/suricata/suricata.yaml -i eth0
+
+
+3. 使用 Nmap 扫描自己的靶场
+另开终端：
+sudo nmap -sS -p 1-1000 192.168.79.22
+
+
+观察：
+sudo tail -f /var/log/suricata/fast.log
+
+
+预期出现：
+LOCAL TCP SYN Port Scan
+
+
+这就完成了基于流量特征的端口扫描检测。
+
+注意：这条规则是教学级扫描检测规则，并非成熟的扫描识别算法。正常网络中也可能出现大量 SYN 包，因此企业环境还需要结合时间窗口、目标端口数量、连接状态和误报情况进行调优。
+
+八、Suricata 的 EVE JSON 日志分析
+前面我们一直在查看：
+/var/log/suricata/fast.log
+
+
+但是企业安全监控通常不会只看这种简单文本。
+
+更重要的是：
+/var/log/suricata/eve.json
+
+
+EVE 是 Suricata 的结构化事件日志输出。
+
+例如一条告警记录可能包含：
+{
+  "timestamp": "2026-12-10T10:00:00.000000+0000",
+  "event_type": "alert",
+  "src_ip": "192.168.79.20",
+  "dest_ip": "192.168.79.22",
+  "proto": "TCP",
+  "alert": {
+    "signature": "LOCAL SQL Injection UNION SELECT",
+    "category": "Potentially Bad Traffic",
+    "severity": 2
+  }
+}
+
+
+这些字段可以让我们知道：
+- 什么时间发生攻击？
+- 谁发起了请求？
+- 攻击目标是谁？
+- 使用了什么协议？
+- 触发了哪条检测规则？
+- 告警严重程度是多少？
+使用 jq 提取告警
+执行：
+sudo jq 'select(.event_type=="alert") | {timestamp,src_ip,dest_ip,proto,signature:.alert.signature,severity:.alert.severity}' /var/log/suricata/eve.json
+
+
+如果想持续监控：
+sudo tail -f /var/log/suricata/eve.json | jq 'select(.event_type=="alert")'
+
+
+这就已经具备了一个简单的网络安全监控能力。
+
+九、IDS 如何升级为 IPS？
+前面我们的启动方式是：
+sudo suricata -c /etc/suricata/suricata.yaml -i eth0
+
+
+这属于 IDS 监听模式。
+
+Suricata 也支持 IPS。
+
+Linux 下常见的 IPS 部署方式是：
+
+Suricata + NFQUEUE + iptables/nftables。
+
+工作流程：
+攻击者发送数据包
+Linux Netfilter 防火墙
+NFQUEUE
+
+将数据包交给用户空间 Suricata
+
+Suricata 检查规则
+正常数据包
+
+ACCEPT 放行
+
+
+恶意数据包
+
+DROP 丢弃
+
+
+
+
+这里涉及三个不同的东西：
+技术	作用
+iptables	Linux 防火墙规则管理
+NFQUEUE	将数据包排队交给用户空间程序处理
+Suricata	分析数据包并决定放行或丢弃
+
+例如 Suricata IPS 规则可以使用：
+drop http any any -> $HOME_NET any (...)
+
+
+其中：
+- alert：只产生告警。
+- drop：丢弃匹配的数据包。
+这里先不在 Kali 上直接配置 NFQUEUE。 因为错误配置可能导致 SSH 连接中断、网络无法访问。后续可以专门做一套 IPS 实战，利用独立网络命名空间或虚拟机隔离测试，避免影响你现有的 Kali 网络。
+
+十、本课知识总结
+知识点	必须理解的内容
+IDS	入侵检测，被动发现攻击
+IPS	入侵防御，可以主动阻断攻击
+Suricata	支持 IDS、IPS 的网络检测引擎
+检测规则	定义什么流量属于可疑行为
+HOME_NET	需要保护的内部网络
+SID	检测规则唯一编号
+EVE JSON	结构化安全事件日志
+NFQUEUE	Linux 内核与用户空间 IPS 程序之间的数据包处理机制
+
+十一、本课实验验收
+建议按顺序完成：
+实验进度
+0/8
+
+
+
+[ ] 安装 Suricata 并查看版本
+[ ] 配置 HOME_NET 为 192.168.79.0/24
+[ ] 更新 Suricata 规则库
+[ ] 编写 SQL 注入检测规则
+[ ] 使用 DVWA 发送 UNION SELECT 请求并观察告警
+[ ] 编写 TCP SYN 扫描检测规则
+[ ] 使用 Nmap 扫描 Ubuntu 靶机并观察告警
+[ ] 使用 jq 分析 EVE JSON 日志
+
+最后强调一个概念：
+
+第43课的防火墙主要根据 IP、端口、协议、连接状态等条件控制访问。
+
+第44课的 Suricata 则可以进一步理解网络应用层协议，分析 HTTP URI、DNS 请求、攻击特征等。
+
+两者结合起来，才构成比较完整的网络边界安全防护体系。
+
+下一课第45课，我们可以继续学习 SIEM 安全信息与事件管理、日志集中分析、告警关联和攻击链追踪，把 Suricata 的检测结果接入更完整的安全监控体系
