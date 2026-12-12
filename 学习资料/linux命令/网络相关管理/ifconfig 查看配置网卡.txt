@@ -1,0 +1,24 @@
+ifconfig                 # 查看已启用的网络接口
+ifconfig -a              # 查看所有网络接口，包括未启用的接口
+ifconfig ens33           # 查看 ens33 网卡信息
+ifconfig ens33 up        # 启用 ens33 网卡
+ifconfig ens33 down      # 禁用 ens33 网卡
+ifconfig ens33 192.168.79.130  # 临时设置网卡 IP（可能影响现有网络配置）
+
+执行ifconfig ens33
+可能看到：
+ens33: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>
+        inet 192.168.79.130  netmask 255.255.255.0
+        ether 00:0c:29:xx:xx:xx
+        RX packets 1000  bytes 800000
+        TX packets 500   bytes 400000
+
+字段	含义
+ens33	网卡接口名称
+UP	网卡已启用
+RUNNING	接口处于运行状态
+inet	IPv4 地址
+netmask	子网掩码
+ether	MAC 地址
+RX	接收的数据包和字节数
+TX	发送的数据包和字节数

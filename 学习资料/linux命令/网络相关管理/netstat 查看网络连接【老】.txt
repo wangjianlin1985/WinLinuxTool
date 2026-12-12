@@ -1,0 +1,35 @@
+netstat 常用写法
+netstat -tulnp            # 所有监听的 TCP/UDP 端口 + 进程（最常用）
+netstat -tanp             # 所有 TCP 连接（含已建立的）+ 进程
+netstat -an               # 所有连接和监听，数字形式
+netstat -rn               # 查看路由表（等同 ip route）
+netstat -i                # 网卡收发包统计
+netstat -s                # 按协议统计摘要
+netstat -tnp               # 查看 TCP 连接及对应进程
+netstat -lntp              # 只查看 TCP 监听端口及对应进程
+netstat -lnup              # 只查看 UDP 监听端口及对应进程
+netstat -at                # 查看所有 TCP 套接字
+netstat -au                # 查看所有 UDP 套接字
+netstat -p                # 显示套接字对应的 PID 和进程名称
+netstat -l                # 只显示监听状态的套接字
+netstat -c                # 持续刷新网络状态（默认约 1 秒）
+
+
+常用参数速查
+参数	含义
+-t	TCP
+-u	UDP
+-l	只显示监听套接字
+-n	数字形式显示 IP 和端口
+-p	显示 PID 和进程名称
+-a	显示所有连接和监听套接字
+-r	显示路由表
+-i	显示网络接口统计
+-s	显示各协议统计摘要
+-c	持续刷新
+
+特别注意：
+- netstat -tulnp：查看正在监听的 TCP/UDP 端口。
+- netstat -tanp：查看所有 TCP 连接，不仅仅是已建立的连接，也包含其他 TCP 状态。
+- netstat -tnp：查看所有 TCP 连接，使用数字地址和端口，并显示进程信息。
+- netstat -c：与 ps 不同，它可以持续刷新，不是静态快照。

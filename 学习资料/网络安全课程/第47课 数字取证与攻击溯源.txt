@@ -1,0 +1,827 @@
+第47课：数字取证与攻击溯源
+第47课
+ 实战实验
+ 蓝队安全
+
+
+本课学习的是安全事件发生之后，如何通过计算机和服务器留下的痕迹，还原攻击者做过什么、什么时候做的、从哪里进入，以及是否留下了恶意程序。
+
+前面第44～46课，我们已经学习了：
+- 第44课：IDS/IPS，发现网络攻击。
+- 第45课：日志分析，调查安全事件。
+- 第46课：恶意软件分析，分析可疑程序。
+- 第47课：数字取证，把各种证据串联起来，还原完整攻击过程。
+数字取证（Digital Forensics）不是简单地查看日志，而是要保证证据的完整性、可验证性和可追溯性。
+一、本课知识体系
+技术方向	主要内容	常用工具
+文件取证	文件属性、哈希、删除文件、文件元数据	sha256sum、Autopsy
+内存取证	进程、网络连接、注入代码、内存映像	Volatility 3
+时间线分析	文件创建、修改、访问、日志时间	Plaso、log2timeline
+攻击溯源	IP、账号、进程、文件、网络行为关联	Zeek、Sysmon
+证据保全	哈希校验、只读副本、证据记录	sha256sum、dd
+
+本课我们重点做三个实验：
+1. 文件取证：发现攻击者留下的可疑文件。
+2. 内存取证：分析内存镜像中的恶意进程和网络连接。
+3. 时间线分析：把日志、文件和进程事件串联起来，重建攻击过程。
+
+二、实验环境与攻击场景
+结合现有虚拟机环境：
+Kali：取证分析机
+192.168.79.20
+
+负责证据采集、哈希校验、文件分析和时间线重建。
+
+Ubuntu 16.04：被调查服务器
+192.168.79.22
+
+运行 DVWA、Apache、MySQL，模拟遭受 Web 攻击的业务服务器。
+
+Metasploitable 2
+192.168.79.21
+
+可作为后续扩展的独立测试靶机。
+
+模拟安全事件
+假设企业的一台 Web 服务器发生异常：
+- Apache 日志中出现可疑 HTTP 请求。
+- 网站目录中出现不明 PHP 文件。
+- 服务器上出现异常进程。
+- 服务器向外部 IP 建立了网络连接。
+- 管理员怀疑攻击者通过 Web 文件上传漏洞进入服务器。
+我们的任务是回答：
+1. 攻击者可能通过什么方式进入？
+2. 可疑文件是什么时候出现的？
+3. 文件有没有被修改？
+4. 是否存在异常进程和网络连接？
+5. 如何把所有证据串联起来？
+
+三、实验一：文件取证
+1. 理解文件取证的核心
+文件取证主要分析以下信息：
+取证项目	作用
+文件名	是否存在伪装文件
+文件大小	是否存在异常文件
+创建时间	文件大概何时产生
+修改时间	文件内容何时被修改
+访问时间	文件何时被访问
+SHA256	判断文件内容是否发生变化
+文件内容	判断是否存在恶意代码
+
+这里先强调一个重要概念：
+
+文件哈希不是文件加密，而是文件内容的数字指纹。
+
+例如：
+sha256sum suspicious.php
+
+
+得到：
+e3b0c44298fc1c149afbf4c8996fb924... suspicious.php
+
+
+只要文件内容发生变化，SHA256 通常就会发生变化。
+
+即使攻击者把文件名从 shell.php 改成 image.jpg，只要内容没变，哈希仍然相同。
+2. 建立取证工作目录
+在 Kali 执行：
+mkdir -p ~/python-security/lesson47/{evidence,analysis,reports}
+cd ~/python-security/lesson47
+
+
+目录结构：
+lesson47/
+├── evidence/       # 原始证据副本
+├── analysis/       # 分析过程及中间文件
+└── reports/        # 最终取证报告
+
+
+注意：真实取证中，原始证据应该单独保管，分析人员使用经过校验的工作副本。不能直接修改原始证据。
+3. 从 Ubuntu 获取服务器证据
+先在 Ubuntu 16.04 查看 Apache 日志位置：
+ls -lh /var/log/apache2/
+
+
+查看网站目录：
+ls -lah /var/www/html/
+
+
+查看系统认证日志：
+ls -lh /var/log/auth.log*
+
+
+然后在 Kali 获取日志副本：
+cd ~/python-security/lesson47/evidence
+
+
+scp root@192.168.79.22:/var/log/apache2/access.log .
+
+
+scp root@192.168.79.22:/var/log/apache2/error.log .
+
+
+scp root@192.168.79.22:/var/log/auth.log .
+
+
+如果文件不存在、权限不足或者日志已经轮转，需要根据实际情况调整。这里使用的是你已有的 SSH 登录方式。
+4. 对证据进行哈希校验
+在 Kali 执行：
+sha256sum access.log error.log auth.log
+
+
+将结果保存：
+sha256sum access.log error.log auth.log > ../reports/evidence.sha256
+
+
+以后可以使用：
+sha256sum -c ../reports/evidence.sha256
+
+
+如果显示：
+access.log: OK
+error.log: OK
+auth.log: OK
+
+
+说明这些文件与生成哈希清单时的内容一致。
+
+注意：这只能证明文件没有相对于该清单发生变化，不能单独证明日志在采集前没有被攻击者篡改。因此还需要记录采集时间、来源主机、采集人员，并尽可能使用可信的外部日志副本。
+5. 查看文件元数据
+Linux 使用 stat：
+stat access.log
+
+
+例如：
+File: access.log
+Size: 125680
+Access: 2026-12-11 10:20:30
+Modify: 2026-12-11 10:15:10
+Change: 2026-12-11 10:15:10
+
+
+这几个时间有区别：
+时间	含义
+atime	文件内容最近一次被访问的时间
+mtime	文件内容最近一次被修改的时间
+ctime	文件 inode 状态最近一次变化的时间
+
+特别注意：
+
+Linux 的 ctime 不是文件创建时间！
+
+Linux 常见文件系统 ext4 可以通过 statx 或文件系统专用工具获取 birth time，但并非所有文件系统和文件都能提供可靠的创建时间。
+
+而且 atime 可能受到 relatime、noatime 等挂载选项影响，不能直接把它当成攻击者访问文件的确切时间。
+
+四、编写 Python 文件取证工具
+这次我们不只执行几个命令，而是写一个可以用于实际文件调查的程序。
+
+程序实现：
+- 递归扫描指定目录。
+- 记录文件路径。
+- 记录文件大小。
+- 记录 SHA256。
+- 记录 atime、mtime、ctime。
+- 尝试读取文件创建时间。
+- 输出 CSV 取证报告。
+在 Kali 创建文件：
+cd ~/python-security/lesson47
+
+
+创建：
+nano file_forensics.py
+
+
+写入：
+
+import os
+import csv
+import hashlib
+import argparse
+from pathlib import Path
+from datetime import datetime, timezone
+
+
+def format_time(timestamp):
+    return datetime.fromtimestamp(
+        timestamp, timezone.utc
+    ).isoformat()
+
+
+def calculate_sha256(file_path):
+    sha256 = hashlib.sha256()
+
+    with open(file_path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+
+            if not chunk:
+                break
+
+            sha256.update(chunk)
+
+    return sha256.hexdigest()
+
+
+def scan_directory(root):
+    results = []
+
+    for current, dirs, files in os.walk(root):
+        for filename in files:
+            path = Path(current) / filename
+
+            try:
+                stat = path.stat()
+
+                record = {
+                    "path": str(path),
+                    "size": stat.st_size,
+                    "sha256": calculate_sha256(path),
+                    "atime": format_time(stat.st_atime),
+                    "mtime": format_time(stat.st_mtime),
+                    "ctime": format_time(stat.st_ctime),
+                    "birthtime": (
+                        format_time(stat.st_birthtime)
+                        if hasattr(stat, "st_birthtime")
+                        else ""
+                    )
+                }
+
+                results.append(record)
+
+                print(
+                    f"[+] {path} "
+                    f"SHA256={record['sha256']}"
+                )
+
+            except (OSError, PermissionError) as e:
+                print(f"[!] 无法读取 {path}: {e}")
+
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="文件数字取证工具"
+    )
+
+    parser.add_argument("directory")
+    parser.add_argument(
+        "-o",
+        "--output",
+        default="file_report.csv"
+    )
+
+    args = parser.parse_args()
+
+    records = scan_directory(args.directory)
+
+    if not records:
+        print("没有成功读取任何文件")
+        return
+
+    with open(
+        args.output,
+        "w",
+        newline="",
+        encoding="utf-8-sig"
+    ) as f:
+
+        writer = csv.DictWriter(
+            f,
+            fieldnames=records[0].keys()
+        )
+
+        writer.writeheader()
+        writer.writerows(records)
+
+    print(f"\n取证完成，共扫描 {len(records)} 个文件")
+    print(f"报告保存位置：{args.output}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+
+
+执行：
+python file_forensics.py evidence -o reports/file_report.csv
+
+
+预期结果：
+[+] evidence/access.log SHA256=...
+[+] evidence/error.log SHA256=...
+[+] evidence/auth.log SHA256=...
+
+取证完成，共扫描 3 个文件
+报告保存位置：reports/file_report.csv
+
+
+这个程序可以作为文件取证的基础工具。
+
+但要注意：它扫描的是当前文件系统状态，不是磁盘底层的完整取证工具，无法直接恢复已经删除的文件，也无法证明元数据没有被人为修改。
+
+五、实验二：内存取证
+文件取证只能看到磁盘上的信息，但是很多攻击行为不会完整地保存在磁盘上。
+
+例如：
+- 攻击者运行了一个恶意进程，随后删除了程序文件。
+- 恶意程序在内存中解密代码。
+- 攻击者通过进程注入执行代码。
+- 服务器存在异常 TCP 网络连接。
+- 恶意程序运行后清除了部分日志。
+这些信息可能仍然存在于内存中。
+1. 为什么内存取证很重要？
+假设服务器上存在一个可疑进程：
+PID     NAME
+1001    apache2
+1020    mysqld
+1088    python3
+1092    bash
+
+
+其中 python3 和 bash 是否异常，需要结合父子进程关系、启动参数、运行路径、用户身份和网络连接判断。
+
+例如：
+apache2
+   |
+   +---- python3
+             |
+             +---- bash
+
+
+如果 Web 服务进程意外启动了 Shell，就值得重点调查。
+
+但这不是恶意行为的充分证据，也可能是管理员正常操作。
+2. 内存取证的工作流程
+
+
+
+
+
+
+
+
+ridgelinecyber.com
+
+
+内存取证一般分为：
+1. 获取目标机器的物理内存映像。
+2. 计算内存映像 SHA256。
+3. 将映像复制到取证分析机。
+4. 使用 Volatility 3 分析内存。
+5. 提取进程、网络连接、模块等信息。
+6. 结合日志和文件证据进行关联。
+重要的是：内存具有易失性，关机、重启后，很多信息就会消失。
+
+因此，在真实事件响应中，如果条件允许，应该先进行内存采集，再进行关机、重启等操作。
+3. 安装 Volatility 3
+在 Kali 执行：
+sudo apt update
+sudo apt install -y volatility3
+
+
+检查：
+vol --help
+
+
+Volatility 3 是一款内存取证分析框架。
+
+它本身并不负责自动从目标服务器获取内存，而是分析已经采集好的内存映像。
+4. 获取内存映像
+Linux 服务器常见的内存采集方案包括：
+工具	作用
+LiME	Linux 内存采集内核模块
+AVML	Linux 内存采集工具
+WinPmem	Windows 内存采集工具
+DumpIt	Windows 内存采集工具
+
+例如 Linux 的 LiME 需要针对目标内核版本准备兼容的内核模块。你目前的 Ubuntu 16.04 内核比较老，不能直接假设网上下载的模块能够使用。
+
+这里先不在正在运行的 DVWA 服务器上贸然加载内核模块，以免改变现场或影响服务。
+
+真实取证时，还要记录采集工具版本、采集时间、目标系统信息和采集过程。
+5. 分析内存映像
+假设已经获得一份 Linux 内存映像：
+evidence/
+└── memory.lime
+
+
+先计算哈希：
+sha256sum evidence/memory.lime
+
+
+查看 Volatility 3 支持的插件：
+vol --help
+
+
+如果映像对应 Linux 系统，常见分析命令包括：
+
+查看系统信息：
+vol -f evidence/memory.lime linux.banner
+
+
+查看进程：
+vol -f evidence/memory.lime linux.pslist
+
+
+查看进程树：
+vol -f evidence/memory.lime linux.pstree
+
+
+查看网络连接：
+vol -f evidence/memory.lime linux.sockstat
+
+
+查看已加载内核模块：
+vol -f evidence/memory.lime linux.lsmod
+
+
+注意：实际可用插件、符号表和内存映像格式取决于 Volatility 3 版本及目标内核。部分插件可能需要准备对应的 Linux 符号表。
+6. 重点理解：进程树取证
+假设分析得到：
+PID     PPID    NAME
+1000    1       apache2
+1020    1000    python3
+1021    1020    bash
+1022    1021    nc
+
+
+这说明：
+- PID 1000 是 Apache 进程。
+- PID 1020 是 Apache 创建的 Python 进程。
+- PID 1021 是 Python 创建的 Bash 进程。
+- PID 1022 是 Bash 创建的 nc 进程。
+这条进程链值得调查。
+
+如果同时发现 PID 1022 存在异常网络连接，就有了更多关联证据。
+
+但是，进程树只能证明采集时观察到的进程关系，不能单独证明是谁发起了攻击，也不能保证已经退出的进程都能被恢复。
+
+六、实验三：攻击时间线分析
+这是本课最重要的部分之一。
+
+数字取证最有价值的工作，就是把分散在不同地方的证据按照时间顺序组织起来。
+
+例如：
+时间	事件	证据来源
+10:01:10	出现异常 HTTP 请求	Apache access.log
+10:01:15	上传接口收到文件	Apache access.log
+10:01:20	网站目录出现可疑文件	文件元数据
+10:01:30	Apache 创建异常子进程	内存映像
+10:01:35	服务器建立异常连接	内存映像
+10:05:00	管理员发现异常	事件记录
+
+这样就能初步还原攻击过程。
+
+注意：上面是用于理解的模拟时间线，不是你服务器已经发生这些事件的结论。
+1. 查看 Apache 访问日志
+在 Kali 执行：
+grep -Ei 'upload|shell|cmd|exec|passwd' evidence/access.log
+
+
+也可以直接查看：
+less evidence/access.log
+
+
+Apache 常见日志格式：
+192.168.79.20 - - [11/Dec/2026:10:01:10 +0800] "POST /dvwa/vulnerabilities/upload/ HTTP/1.1" 200 1234
+
+
+拆解：
+内容	含义
+192.168.79.20	请求来源 IP
+11/Dec/2026	请求日期
+10:01:10	请求时间
+POST	HTTP 请求方法
+/dvwa/vulnerabilities/upload/	请求路径
+200	HTTP 状态码
+1234	响应字节数
+
+注意：HTTP 200 只能说明服务器返回了成功状态码，不代表上传的文件一定成功写入磁盘。
+2. 编写 Python 时间线分析程序
+我们写一个简单的 Apache 日志时间线分析工具。
+
+创建：
+nano timeline.py
+
+
+代码：
+
+import re
+import csv
+import sys
+from pathlib import Path
+from datetime import datetime
+
+
+APACHE_PATTERN = re.compile(
+    r'^(\S+) \S+ \S+ '
+    r'\[([^\]]+)\] '
+    r'"(\S+) ([^"]*?) HTTP/[^"]+" '
+    r'(\d{3}) (\S+)'
+)
+
+
+def parse_apache_log(log_file):
+    events = []
+
+    with open(
+        log_file,
+        "r",
+        encoding="utf-8",
+        errors="replace"
+    ) as f:
+
+        for line_number, line in enumerate(f, 1):
+            match = APACHE_PATTERN.search(line)
+
+            if not match:
+                continue
+
+            ip, timestamp, method, path, status, size = (
+                match.groups()
+            )
+
+            try:
+                event_time = datetime.strptime(
+                    timestamp,
+                    "%d/%b/%Y:%H:%M:%S %z"
+                )
+            except ValueError:
+                continue
+
+            events.append({
+                "time": event_time.isoformat(),
+                "source": "Apache",
+                "event": f"{method} {path}",
+                "ip": ip,
+                "status": status,
+                "line": line_number
+            })
+
+    return events
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("用法: python timeline.py access.log")
+        return
+
+    events = parse_apache_log(sys.argv[1])
+
+    events.sort(key=lambda x: x["time"])
+
+    output = Path("reports/timeline.csv")
+
+    output.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    with output.open(
+        "w",
+        newline="",
+        encoding="utf-8-sig"
+    ) as f:
+
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "time",
+                "source",
+                "event",
+                "ip",
+                "status",
+                "line"
+            ]
+        )
+
+        writer.writeheader()
+        writer.writerows(events)
+
+    for event in events:
+        print(
+            event["time"],
+            event["ip"],
+            event["event"],
+            event["status"]
+        )
+
+    print(f"\n共发现 {len(events)} 条事件")
+    print(f"时间线已保存：{output}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+执行：
+python timeline.py evidence/access.log
+
+
+程序会：
+1. 逐行读取 Apache 日志。
+2. 使用正则表达式提取 IP。
+3. 提取时间戳。
+4. 提取 HTTP 方法和请求路径。
+5. 按时间排序。
+6. 生成 CSV 时间线。
+生成：
+reports/timeline.csv
+
+
+这份 CSV 可以使用 Excel 打开，进一步进行事件关联分析。
+3. 时间线分析的一个关键问题：时区
+你需要特别注意：
+- Apache 日志可能使用服务器本地时区。
+- Syslog 可能没有记录年份。
+- Windows Event Log 通常使用 UTC 时间字段。
+- 文件系统时间可能受到时区转换影响。
+- 内存采集时间与服务器系统时间可能存在偏差。
+例如：
+Apache：2026-12-11 10:00:00 +0800
+Windows：2026-12-11 02:00:00 UTC
+
+
+这两个时间实际上是同一个时间点。
+
+如果不统一时区，就可能错误地判断攻击先后顺序。
+
+七、攻击溯源：把证据串联起来
+现在我们已经掌握三种证据：
+- 文件证据：发现了什么文件。
+- 内存证据：发现了什么进程和网络连接。
+- 日志证据：记录了什么 HTTP 请求和登录行为。
+下一步就是攻击溯源（Attack Attribution）。
+1. 建立攻击关联关系
+假设调查中发现：
+模拟攻击证据链
+证据 A：HTTP 访问日志
+
+192.168.79.20 请求了网站文件上传接口。
+
+
+证据 B：文件系统
+
+网站目录出现了一个可疑 PHP 文件，文件哈希和元数据已记录。
+
+
+证据 C：内存映像
+
+发现 Apache 进程存在异常子进程关系。
+
+
+证据 D：网络连接
+
+异常进程存在需要进一步调查的网络连接。
+
+
+调查结论
+
+多种证据相互印证，可以形成攻击者利用 Web 服务入口、上传可疑文件并触发异常进程的调查假设。
+
+
+这里要区分两个概念：
+
+攻击路径还原 ≠ 攻击者真实身份识别。
+
+例如发现来源 IP 是 192.168.79.20，只能说明请求来自这个 IP，不能直接证明实际操作者就是某个人。
+
+攻击者可能使用代理、VPN、跳板机或者被控制的其他服务器。
+2. 常用数字取证工具
+
+
+
+
+
+
+
+
+
+
+Autopsy
+
+磁盘镜像分析、文件恢复、文件系统调查、时间线分析。
+
+适合磁盘取证。
+
+官方网站
+
+
+
+
+
+
+
+
+
+
+
+
+
+Volatility 3
+
+内存映像、进程树、网络连接、模块分析。
+
+适合内存取证。
+
+项目地址
+
+
+
+
+
+
+
+
+
+
+
+
+
+Plaso
+
+自动提取不同证据来源的时间信息，生成统一时间线。
+
+适合大规模时间线调查。
+
+项目地址
+
+
+
+
+
+
+
+
+
+
+
+
+
+The Sleuth Kit
+
+分析磁盘镜像、文件系统元数据、删除文件。
+
+适合底层文件系统取证。
+
+官方网站
+
+
+
+八、真实企业中的证据保全
+数字取证不仅仅是技术问题，还涉及证据可信度。
+
+例如企业服务器被入侵后，调查人员不能随便：
+- 修改可疑文件。
+- 删除恶意程序。
+- 清空日志。
+- 重启服务器。
+- 直接在原始磁盘上安装分析软件。
+这些操作可能破坏证据。
+
+标准做法通常包括：
+1. 记录现场情况和系统时间。
+2. 记录证据来源、采集人员和采集时间。
+3. 优先获取易失性证据，例如内存和活动网络连接。
+4. 对磁盘进行适当的取证镜像。
+5. 对证据计算 SHA256。
+6. 保存原始证据，使用工作副本开展分析。
+7. 记录每次证据交接和操作。
+这叫做证据保管链（Chain of Custody）。
+
+九、本课知识总结
+技术	主要解决的问题
+SHA256	文件内容是否发生变化
+stat	文件元数据和时间信息
+Autopsy	磁盘、文件系统取证
+Volatility 3	内存中的进程和网络分析
+Plaso	多来源事件时间线
+攻击溯源	将不同证据关联起来
+Chain of Custody	保证证据的可信性和可追溯性
+
+十、本课实战作业
+动手练习
+在你的 Kali 上完成以下任务：
+第47课任务清单
+0/7 已完成
+
+
+
+[ ] 创建 ~/python-security/lesson47 目录结构
+[ ] 从 Ubuntu 获取 Apache access.log、error.log 和 auth.log
+[ ] 计算三个日志文件的 SHA256
+[ ] 运行 file_forensics.py 生成文件取证报告
+[ ] 运行 timeline.py 生成 Apache 时间线
+[ ] 分析日志中是否存在异常上传、异常请求或登录失败
+[ ] 整理一份数字取证调查报告
+
+最后强调一个概念：
+
+第45课的日志分析主要是发现异常，第46课的恶意软件分析主要是研究恶意程序，第47课的数字取证则是把文件、内存、日志、网络等多种证据结合起来，尽可能还原整个安全事件。
+
+三者结合，才构成比较完整的企业安全事件调查能力。
+
+下一课按照原定课程顺序继续第48课。

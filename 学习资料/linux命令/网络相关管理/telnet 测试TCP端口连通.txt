@@ -1,0 +1,43 @@
+telnet 原本是明文的远程登录协议和客户端（默认端口 23），现在远程登录早已被 SSH 取代。但它仍是测试 TCP 端口是否连通的常用小工具。
+
+基本用法
+telnet 主机 端口          # 连接指定 TCP 端口
+telnet 192.168.1.10 22    # 测试 22 端口是否可达
+telnet example.com 80     # 连到 80 端口，可手动发 HTTP 请求
+telnet 主机               # 不写端口，默认连 23（Telnet 服务）
+
+退出：Ctrl+] 进入 telnet 命令模式，再输入 quit（或 q）。
+
+判断端口连通性
+Connected to ...		端口开放，能连通
+Connection refused		主机可达，但端口没有服务监听（或被明确拒绝）
+一直卡住，最后 timed out	多半被防火墙丢包，或网络不通
+No route to host		路由不通或主机不可达
+Name or service not known	域名解析失败
+
+手动测试服务
+# 手动发 HTTP 请求
+telnet example.com 80
+GET / HTTP/1.1
+Host: example.com
+（连按两次回车）
+
+# 测试 SMTP
+telnet mail.example.com 25
+EHLO test
+
+# 测试 Redis
+telnet 127.0.0.1 6379
+PING
+
+小提示：
+只能测 TCP，不能测 UDP。
+不安全：用户名、密码、内容全部明文传输，不要用来远程登录，只用于调试。
+很多新系统默认没装，安装：apt install telnet / yum install telnet。Windows 需在"启用或关闭 Windows 功能"里勾选 Telnet 客户端。
+
+没有 telnet 时的替代方案：
+nc -zv 主机 端口                 	 # netcat，推荐
+curl -v telnet://主机:端口        # curl 也能测
+timeout 3 bash -c '</dev/tcp/主机/端口' && echo 通   # 纯 bash，无需额外工具
+测试 UDP 用 nc -zvu 主机 端口（结果不一定可靠，UDP 无连接）。
+想确认服务器本机是否在监听，用 ss -tulnp；想确认外部能否访问，用 telnet/nc 从另一台机器测，两者结合才能区分"服务没起"和"防火墙拦截"。

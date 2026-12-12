@@ -1,0 +1,26 @@
+alias基本用法
+例如，你经常使用 ls -lahtr 查看文件，可以给它起个别名：
+alias ll='ls -lahtr'   以后只需要输入：ll
+效果就等同于执行 ls -lahtr。
+
+2. 常见用法
+命令	作用
+alias		查看当前所有别名
+alias ll='ls -lahtr'	创建别名 ll
+alias la='ls -la'	创建别名 la
+alias cls='clear'	创建别名 cls
+unalias ll	删除别名 ll
+注意：通过 alias 创建的别名通常只在当前 Shell 会话中有效，退出终端后就会失效。
+
+3. 如何永久生效？
+如果你使用 CentOS 7 的 Bash，可以把别名写入 ~/.bashrc：
+echo "alias ll='ls -lahtr'" >> ~/.bashrc
+source ~/.bashrc
+之后每次登录或启动交互式 Bash 时，别名都会自动加载。
+
+4. 一个容易忽略的细节
+如果你执行：alias rm='rm -i'
+以后输入 rm 文件名 时，系统会先要求确认，减少误删风险。
+但别名不是新的 Linux 命令，也不是独立的可执行文件。它本质上是 Shell 提供的一种命令替换机制。
+
+一句话记住：alias 就是给常用命令起简称，让操作更方便。

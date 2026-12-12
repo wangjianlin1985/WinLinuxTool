@@ -1,0 +1,23 @@
+ip add 就是ip addr的缩写（也可写 ip a）
+查看和管理网卡的 IP 地址，是 ifconfig 的替代品，属于 iproute2 工具集。
+
+常用写法
+ip add                      # 查看所有网卡的 IP 信息
+ip -br add                  # 简洁表格（一行一个网卡，最常用）
+ip -4 add                   # 只看 IPv4
+ip add show ens33           # 只看指定网卡
+ip add add 192.168.1.100/24 dev ens33   # 临时添加 IP
+ip add del 192.168.1.100/24 dev ens33   # 临时删除 IP
+
+字段	含义
+state UP/DOWN	网卡运行状态
+link/ether		MAC 地址
+inet		IPv4 地址和掩码
+inet6		IPv6 地址
+scope global/link/host	地址作用范围
+valid_lft	地址有效期，forever 为静态
+
+要点
+看不到网关，网关用 ip route 查。
+add/del 的修改是临时的，重启后丢失；永久配置用 nmcli。
+在 SSH 连接的网卡上别随便删 IP，会断线。

@@ -1,0 +1,746 @@
+第49课：Docker 容器安全架构
+本课核心：Namespace、Cgroups、Capabilities
+
+这节课非常重要。前面我们已经使用 Ubuntu 16.04 上的 Docker 部署了 DVWA：
+Ubuntu 16.04：192.168.79.22
+    |
+    +-- Docker Engine
+          |
+          +-- DVWA 容器
+          |     +-- Apache
+          |     +-- PHP
+          |     +-- MySQL
+          |
+          +-- MySQL 容器（如果单独部署）
+
+
+之前你还遇到过一个问题：在 Ubuntu 宿主机上执行：
+ls /var/log/apache2
+
+
+找不到 DVWA 容器内部的 Apache 日志。
+
+这恰好涉及 Docker 的隔离机制。
+
+本课我们不只讲概念，而是直接在你现有的 Docker 环境里观察 Linux 内核如何隔离容器，以及容器逃逸为什么可能发生。
+一、先理解 Docker 的安全架构
+首先纠正一个容易产生的误解：
+
+Docker 容器并不是一台真正的虚拟机。
+
+虚拟机通常拥有独立的 Guest OS 内核，而 Docker 容器与宿主机共享 Linux 内核。
+
+
+
+
+
+
+
+
+medium.com
+
+
+Docker 的隔离主要依赖 Linux 内核的几种机制：
+技术	主要作用	解决的问题
+Namespace	资源视图隔离	进程能看到什么
+Cgroups	资源使用限制	进程能使用多少资源
+Capabilities	Linux 权限拆分	进程能执行哪些特权操作
+Seccomp	系统调用过滤	进程能调用哪些系统调用
+AppArmor/SELinux	强制访问控制	进程能访问哪些资源
+
+今天重点研究前三个。
+
+二、Namespace：实现资源视图隔离
+1. Namespace 是什么？
+Namespace 是 Linux 内核提供的一种隔离机制。
+
+它让不同进程看到不同的系统资源视图。
+
+例如：
+
+假设 Ubuntu 宿主机上运行了：
+PID 1    systemd
+PID 1000 sshd
+PID 2000 dockerd
+PID 3000 apache2（容器内）
+
+
+容器内部可能看到：
+PID 1    apache2
+PID 2    php-fpm
+PID 3    mysqld
+
+
+注意：
+
+容器内部的 Apache 进程 PID 是 1，但在宿主机上，它可能是 PID 3000。
+
+同一个进程，在不同 PID Namespace 中，可以拥有不同的 PID。
+2. Linux 常见的 Namespace
+Namespace	隔离对象
+PID	进程 ID
+NET	网络设备、IP、端口、路由
+MNT	文件系统挂载点
+UTS	主机名和域名
+IPC	进程间通信资源
+USER	用户和用户组 ID
+CGROUP	Cgroup 视图
+
+我们逐个理解。
+
+PID Namespace
+
+容器内的进程拥有独立 PID 视图。
+
+NET Namespace
+
+容器拥有独立网络空间，可以有自己的：
+- 网卡
+- IP 地址
+- 路由表
+- 网络端口空间
+例如你的 DVWA 容器可能拥有容器内部 IP：
+172.17.0.2
+
+
+但外部通过：
+192.168.79.22:8080
+
+
+访问它。
+
+这里涉及 Docker 端口映射和宿主机网络转发。
+
+MNT Namespace
+
+隔离挂载点。
+
+这也解释了为什么宿主机和容器内部的目录视图不同。
+
+例如：
+# Ubuntu 宿主机
+ls /var/log/apache2
+
+
+与：
+# DVWA 容器内部
+ls /var/log/apache2
+
+
+看到的内容可能完全不同。
+
+UTS Namespace
+
+隔离主机名。
+
+容器可以拥有自己的 hostname，而不改变 Ubuntu 宿主机的 hostname。
+
+USER Namespace
+
+隔离用户 ID。
+
+例如容器内部的 root UID 0，可以映射到宿主机上的一个普通 UID。
+
+不过，默认 Docker 配置不一定启用这种映射。
+
+三、动手实验：观察 DVWA 的 Namespace
+下面所有命令先在 Ubuntu 16.04 宿主机执行。
+实验1：找到 DVWA 容器
+docker ps
+
+
+找到 DVWA 容器名称或 ID。
+
+设置变量，下面以容器名称 dvwa 为例：
+C=dvwa
+
+
+如果实际名称不同，把 dvwa 替换成你的容器名称。
+
+查看容器信息：
+docker inspect $C
+
+
+查看容器的宿主机 PID：
+docker inspect -f '{{.State.Pid}}' $C
+
+
+假设返回：
+12345
+
+
+那么这个 12345 就是容器主进程在宿主机 PID Namespace 中的 PID。
+
+我们保存下来：
+PID=$(docker inspect -f '{{.State.Pid}}' $C)
+
+
+实验2：比较宿主机与容器的 PID
+在宿主机执行：
+ps -ef | grep apache2
+
+
+再进入容器：
+docker exec -it $C bash
+
+
+容器内部执行：
+ps -ef
+
+
+如果容器内没有安装 ps，可以先退出，然后在宿主机查看：
+docker top $C
+
+
+你会发现：
+- 宿主机能看到容器进程的宿主机 PID。
+- 容器内部看到的是自己的 PID 视图。
+- 容器内部的 Apache 可能显示为 PID 1，也可能是其他 PID，取决于容器的启动方式。
+退出容器：
+exit
+
+
+实验3：直接查看 Namespace
+Linux 将进程的 Namespace 信息暴露在：
+/proc/PID/ns/
+
+
+查看宿主机当前 Shell 的 Namespace：
+ls -l /proc/self/ns/
+
+
+再查看 DVWA 容器主进程的 Namespace：
+ls -l /proc/$PID/ns/
+
+
+可能看到：
+net:[402653xxxx]
+pid:[402653xxxx]
+mnt:[402653xxxx]
+uts:[402653xxxx]
+ipc:[402653xxxx]
+user:[402653xxxx]
+
+
+这里的数字是 Namespace 的 inode 标识。
+
+判断两个进程是否处于同一个 Namespace，可以比较对应 inode。
+
+例如：
+readlink /proc/self/ns/net
+readlink /proc/$PID/ns/net
+
+
+如果结果不同，说明宿主机当前 Shell 和容器主进程处于不同的 Network Namespace。
+
+再比较 PID：
+readlink /proc/self/ns/pid
+readlink /proc/$PID/ns/pid
+
+
+如果不同，说明 PID Namespace 不同。
+
+这里有一个安全上的重要结论：
+
+Namespace 是隔离机制，但不是绝对安全边界。
+
+如果攻击者获得了宿主机上的高权限，或者容器拥有危险的宿主机资源访问能力，就可能突破原本的隔离。
+
+四、Cgroups：控制容器资源使用量
+Namespace 解决的是：
+进程能够看到什么？
+
+Cgroups（Control Groups）解决的是：
+进程能够使用多少资源？
+
+例如：
+
+假设一台 Ubuntu 服务器有：
+- 8 GB 内存
+- 4 个 CPU 核心
+现在运行三个容器：
+Ubuntu 宿主机
+    |
+    +-- DVWA 容器
+    |     CPU：最多 1 核
+    |     内存：512 MB
+    |
+    +-- MySQL 容器
+    |     CPU：最多 2 核
+    |     内存：2 GB
+    |
+    +-- 其他容器
+          使用剩余资源
+
+
+如果没有合理的资源限制，一个容器可能因为程序错误或恶意请求耗尽宿主机资源。
+
+这就是容器环境中的资源耗尽风险。
+1. Cgroups 能限制什么？
+资源	控制能力
+CPU	CPU 使用配额、权重
+Memory	内存使用上限
+PIDs	进程数量
+Block I/O	磁盘读写资源
+CPUSET	允许使用哪些 CPU 核心
+
+2. 查看 Ubuntu 的 Cgroups
+在宿主机执行：
+mount | grep cgroup
+
+
+Ubuntu 16.04 的传统环境通常使用 Cgroups v1。
+
+查看：
+ls /sys/fs/cgroup/
+
+
+可能看到：
+blkio
+cpu
+cpuacct
+cpuset
+devices
+freezer
+memory
+pids
+
+
+每个目录对应一类资源控制器。
+
+例如：
+ls /sys/fs/cgroup/memory/
+
+
+查看 Docker 容器对应的内存控制目录，可以执行：
+find /sys/fs/cgroup/memory -name memory.limit_in_bytes
+
+
+Docker 可能使用 Docker 专属子目录，也可能使用 systemd 等不同的组织方式。
+3. 实验：限制 DVWA 容器内存
+先检查当前容器的内存限制：
+docker inspect -f '{{.HostConfig.Memory}}' $C
+
+
+返回：
+0
+
+
+表示没有通过该配置设置显式内存上限，并不意味着容器可以无限使用内存；宿主机自身的资源限制仍然存在。
+
+现在我们新建一个测试容器：
+docker run -d --name memory-test --memory=128m --memory-swap=128m nginx
+
+
+查看配置：
+docker inspect -f '{{.HostConfig.Memory}}' memory-test
+
+
+预期：
+134217728
+
+
+因为：
+\[
+128 \times 1024 \times 1024=134217728
+\]
+
+这说明 Docker 已经为容器配置了 128 MiB 内存上限。
+
+查看容器实时资源：
+docker stats memory-test
+
+
+你会看到类似：
+CONTAINER       CPU %    MEM USAGE / LIMIT
+memory-test     0.00%    5MiB / 128MiB
+
+
+实际数字会根据运行情况变化。
+
+清理测试容器：
+docker rm -f memory-test
+
+
+4. CPU 限制实验
+例如限制一个容器最多使用 0.5 个 CPU 核心：
+docker run -d --name cpu-test --cpus=0.5 nginx
+
+
+查看：
+docker inspect -f '{{.HostConfig.NanoCpus}}' cpu-test
+
+
+预期：
+500000000
+
+
+这里的 500000000 表示 0.5 个 CPU。
+
+清理：
+docker rm -f cpu-test
+
+
+安全意义： 即使容器中的 Web 服务遭受大量请求，CPU 和内存限制也能降低单个容器拖垮整台服务器的风险。
+
+五、Capabilities：Linux 权限拆分
+这是今天最重要、也最容易理解错的部分。
+1. 为什么需要 Capabilities？
+传统 Linux 权限模型比较简单：
+普通用户
+root 用户
+
+
+普通用户权限有限。
+
+root 用户拥有大量特权。
+
+但是 Docker 有一个问题：
+
+如果容器内的进程以 root 身份运行，那么它是否拥有宿主机 root 的全部权限？
+
+答案是：不一定。
+
+Linux 从较早的内核版本开始，引入了 Capabilities 机制。
+
+它把原本集中在 root 身上的特权拆分成多个独立能力。
+
+例如：
+Capability	权限
+CAP_NET_ADMIN	配置网络接口、路由等
+CAP_NET_RAW	使用 RAW/PACKET 套接字
+CAP_SYS_ADMIN	大量系统管理操作
+CAP_SYS_PTRACE	对其他进程进行 ptrace 调试
+CAP_DAC_OVERRIDE	绕过部分文件权限检查
+CAP_CHOWN	修改文件所有者
+CAP_SETUID	修改进程 UID
+
+因此：
+
+容器内的 root 不等于拥有宿主机全部 root 权限。
+2. 查看 DVWA 容器的 Capabilities
+执行：
+docker exec -it $C bash
+
+
+在容器内部执行：
+id
+
+
+可能得到：
+uid=0(root) gid=0(root)
+
+
+说明当前进程是容器内的 root。
+
+接着：
+cat /proc/self/status | grep Cap
+
+
+可能看到：
+CapInh: 0000000000000000
+CapPrm: 00000000a80425fb
+CapEff: 00000000a80425fb
+CapBnd: 00000000a80425fb
+CapAmb: 0000000000000000
+
+
+这里有几个字段：
+字段	含义
+CapInh	Inheritable，继承能力集合
+CapPrm	Permitted，允许拥有的能力
+CapEff	Effective，当前生效的能力
+CapBnd	Bounding，能力边界集合
+CapAmb	Ambient，环境能力集合
+
+最值得关注的是：
+
+CapEff：当前进程实际生效的 Capabilities。
+
+安装工具：
+apt-get update
+apt-get install -y libcap2-bin
+
+
+执行：
+capsh --decode=0x00000000a80425fb
+
+
+注意：上面的十六进制值只是示例，应当使用你自己 /proc/self/status 输出中的 CapEff 值。
+
+这样就能把十六进制权限位转换成可读的名称。
+
+退出容器：
+exit
+
+
+
+六、Capabilities 实战：主动删除容器权限
+前面我们看到，容器内的 root 仍然可能拥有一部分 Linux 特权。
+
+那么，如果我们不希望 Web 容器拥有不必要的权限，应该怎么办？
+
+Docker 提供了：
+--cap-drop
+--cap-add
+
+
+分别用于删除和增加容器的 Capability。
+1. 创建一个删除全部 Capabilities 的容器
+这里使用你已有的 Nginx 镜像：
+docker run -d --name cap-test --cap-drop=ALL nginx
+
+
+查看容器内部权限：
+docker exec cap-test sh -c 'grep Cap /proc/1/status'
+
+
+你会发现，容器进程的有效权限集合已经被大幅削减。
+
+查看：
+docker inspect -f '{{json .HostConfig.CapDrop}}' cap-test
+
+
+预期：
+["ALL"]
+
+
+清理：
+docker rm -f cap-test
+
+
+2. 只增加必要权限
+假设某个容器确实需要配置网络接口。
+
+可以增加：
+--cap-add=NET_ADMIN
+
+
+例如：
+docker run -d --name cap-test --cap-drop=ALL --cap-add=NET_ADMIN nginx
+
+
+查看：
+docker inspect -f '{{json .HostConfig.CapAdd}}' cap-test
+
+
+预期：
+["NET_ADMIN"]
+
+
+清理：
+docker rm -f cap-test
+
+
+这里要理解一个安全原则：
+
+不要因为容器启动不了，就直接添加所有权限。
+
+应该先定位缺少什么权限，再仅增加必要的 Capability。
+
+七、危险配置：Docker 容器为什么可能逃逸？
+理解了 Namespace、Cgroups 和 Capabilities，我们就可以研究真实企业环境中的容器安全问题了。
+1. --privileged 特权容器
+例如：
+docker run -it --privileged ubuntu bash
+
+
+这会创建一个特权容器。
+
+与普通容器相比，它会获得大幅扩展的权限，并放宽多项容器隔离限制。
+
+危险在哪里？
+
+假设容器中运行了一个存在漏洞的 Web 服务：
+攻击者
+  |
+  v
+利用 Web 漏洞
+  |
+  v
+获得容器内 root
+  |
+  v
+利用容器的额外权限
+  |
+  v
+尝试访问宿主机资源
+
+
+如果容器拥有过多权限，宿主机遭受进一步攻击的风险就会显著增加。
+
+注意：--privileged 并不意味着每次都能直接逃逸，但它显著扩大了攻击面。
+2. 挂载宿主机根目录
+再看一个危险配置：
+docker run -it -v /:/host ubuntu bash
+
+
+这里：
+-v /:/host
+
+
+意思是：
+
+把宿主机的根目录 / 挂载到容器的 /host。
+
+进入容器后：
+ls /host
+
+
+你就能看到宿主机的文件系统内容。
+
+如果这个挂载还是可写的，那么容器内的高权限进程就可能修改宿主机文件。
+
+例如：
+ls /host/etc
+
+
+这已经严重破坏了原本希望实现的文件系统隔离。
+3. Docker Socket 暴露
+另一个真实业务中非常危险的配置：
+-v /var/run/docker.sock:/var/run/docker.sock
+
+
+Docker Socket 是 Docker API 的本地通信接口。
+
+如果一个容器能够控制宿主机 Docker Daemon，通常就意味着它可以请求宿主机创建新的高权限容器。
+
+例如，攻击者可能通过 Docker API 请求创建一个挂载宿主机目录的容器。
+
+因此：
+
+不要随意把 /var/run/docker.sock 挂载给 Web 应用容器。
+
+这也是很多容器安全审计中重点检查的项目。
+
+八、综合实验：审计 DVWA 容器的安全配置
+现在我们把今天学到的知识整合起来。
+
+在 Ubuntu 宿主机执行：
+1. 查看容器是否使用特权模式
+docker inspect -f '{{.HostConfig.Privileged}}' $C
+
+
+正常情况下应该是：
+false
+
+
+2. 查看容器 Capabilities 配置
+docker inspect -f 'CapAdd={{json .HostConfig.CapAdd}} CapDrop={{json .HostConfig.CapDrop}}' $C
+
+
+3. 查看宿主机目录挂载
+docker inspect -f '{{json .Mounts}}' $C
+
+
+重点关注：
+- Source：宿主机目录。
+- Destination：容器内部目录。
+- RW：是否允许写入。
+4. 检查是否挂载 Docker Socket
+docker inspect -f '{{range .Mounts}}{{println .Source "->" .Destination}}{{end}}' $C
+
+
+如果发现：
+/var/run/docker.sock -> /var/run/docker.sock
+
+
+就需要重点调查。
+5. 检查是否使用宿主机 PID Namespace
+docker inspect -f '{{.HostConfig.PidMode}}' $C
+
+
+如果返回：
+host
+
+
+说明容器使用宿主机 PID Namespace，隔离程度明显降低。
+6. 检查是否使用宿主机网络
+docker inspect -f '{{.HostConfig.NetworkMode}}' $C
+
+
+如果返回：
+host
+
+
+说明容器共享宿主机网络 Namespace。
+
+这些配置都值得在企业容器安全审计中重点关注。
+
+九、企业生产环境应该如何加固 Docker？
+下面是一个比较实用的容器安全基线。
+安全措施	Docker 参数	目的
+删除多余权限	--cap-drop=ALL	最小权限
+关闭特权模式	不使用 --privileged	防止权限过度扩张
+限制内存	--memory=512m	防止内存耗尽
+限制 CPU	--cpus=1	防止 CPU 耗尽
+限制进程数	--pids-limit=100	防止 Fork Bomb
+禁止提权	--security-opt=no-new-privileges	限制权限提升
+只读根文件系统	--read-only	降低文件篡改风险
+指定普通用户	--user=1000:1000	避免使用 root
+
+例如，一个简单的安全测试容器：
+docker run -d \
+  --name secure-test \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
+  --memory=256m \
+  --cpus=0.5 \
+  --pids-limit=100 \
+  --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+  nginx
+
+
+注意：这是一份安全加固示例，不保证所有应用都能直接运行。生产部署需要根据应用实际需要调整权限、临时目录、日志目录和运行用户。
+
+十、本课知识体系总结
+Docker 容器安全架构
+Linux Kernel
+
+提供底层隔离与资源管理能力
+
+Namespace
+
+隔离资源视图
+
+看得到什么
+
+
+Cgroups
+
+限制资源使用
+
+能使用多少
+
+
+Capabilities
+
+拆分特权
+
+能执行什么
+
+
+
+
+共同构成 Docker 容器隔离与权限控制的基础
+
+记住这三个问题：
+1. Namespace：为什么容器内看到的 PID、网络和文件系统与宿主机不同？
+2. Cgroups：为什么可以限制一个容器只能使用 512 MB 内存？
+3. Capabilities：为什么容器内的 root 不一定拥有完整的 Linux root 权限？
+另外还要记住：Namespace、Cgroups 和 Capabilities 不是完整的容器安全方案。Seccomp、AppArmor、SELinux、内核漏洞管理也同样重要。
+十一、本课实验作业
+建议你直接在现有 Ubuntu 16.04 + Docker + DVWA 环境完成：
+- [ ] 查看 DVWA 容器的 PID、NET、MNT Namespace。
+- [ ] 比较宿主机与容器的 PID Namespace。
+- [ ] 查看 Docker 容器的 Cgroups 内存限制。
+- [ ] 创建 128 MB 内存限制的测试容器。
+- [ ] 查看 DVWA 的 CapEff。
+- [ ] 创建一个 --cap-drop=ALL 的测试容器。
+- [ ] 检查 DVWA 是否使用 --privileged。
+- [ ] 检查是否挂载了 /var/run/docker.sock。
+- [ ] 检查是否挂载宿主机根目录。
+下一课：第50课 Linux 容器逃逸与 Docker 安全攻防
+
+我们将进一步研究容器隔离失效的原因，包括危险挂载、Docker Socket、特权容器、内核攻击面，以及如何从宿主机视角发现和防范容器逃逸。

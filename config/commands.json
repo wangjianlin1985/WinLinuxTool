@@ -1454,6 +1454,15 @@
           "stream": false
         },
         {
+          "name": "查看最近的失败登录",
+          "cmd": "Get-WinEvent -FilterHashtable @{LogName='Security';Id=4625} -MaxEvents 20 #加后面可看详细| Format-List *",
+          "params": "",
+          "desc": "",
+          "shell": "powershell",
+          "danger": false,
+          "stream": false
+        },
+        {
           "name": "检查WinRM远程管理服务",
           "cmd": "Get-Service WinRM",
           "params": "",

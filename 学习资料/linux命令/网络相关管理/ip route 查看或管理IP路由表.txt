@@ -1,0 +1,33 @@
+ip route 查看或管理IP路由表，决定网络数据包应该通过哪个网卡、网关发送。
+常用命令
+ip route                 	# 查看路由表
+ip route show             # 查看路由表（与上面基本相同）
+ip route get 223.5.5.5    # 查询访问指定 IP 时实际使用的路由
+ip route add 10.0.0.0/24 via 192.168.79.2  # 添加路由
+ip route del 10.0.0.0/24  # 删除路由
+ip route del default      # 删除默认路由（谨慎操作）
+
+
+2. 结合你的 VMware CentOS 7 环境
+假设执行：
+ip route
+输出类似：
+default via 192.168.79.2 dev ens33
+192.168.79.0/24 dev ens33 proto kernel scope link src 192.168.79.130
+
+逐项解释：
+内容		含义
+default		默认路由，其他路由都不匹配时使用
+via 192.168.79.2	通过该网关转发
+dev ens33	从 ens33 网卡发送
+192.168.79.0/24	本地直连网段
+src 192.168.79.130	该路由通常优先使用的源 IP
+其中，你的 VMware NAT 网络中，192.168.79.2 是 NAT 网关，192.168.79.130 是 CentOS 虚拟机的 IP。
+
+3. 默认路由是什么？
+可以把路由表理解为邮局的分拣规则：
+- 访问同一网段的设备，例如 192.168.79.131：通常直接通过 ens33 通信。
+- 访问外网 IP，例如 223.5.5.5：通常匹配 default，交给 192.168.79.2 网关转发。
+注意： ip route add 和 ip route del 通常修改的是当前运行中的路由表，重启网络后可能失效。
+
+记忆口诀： ip addr 看 IP，ip link 看网卡，ip route 看路由；default 就是默认出口。

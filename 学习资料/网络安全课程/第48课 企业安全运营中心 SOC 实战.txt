@@ -1,0 +1,723 @@
+第48课：企业安全运营中心 SOC 实战
+网络安全课程 · 第48课
+ 实战实验
+
+
+本课我们从单纯的漏洞发现、攻击检测，进一步进入企业安全运营（Security Operations Center，SOC）。
+
+前面第44～47课，我们已经学习了：
+- 第44课：IDS/IPS、Suricata 入侵检测。
+- 第45课：Syslog、Windows Event、SIEM 日志分析。
+- 第46课：恶意软件分析与应急响应。
+- 第47课：文件取证、内存取证、攻击时间线。
+现在把这些知识串起来，模拟一个企业 SOC 分析人员的日常工作：
+
+系统产生告警 → 分析告警 → 判断是否真实攻击 → 评估严重程度 → 制定响应措施 → 验证处置效果 → 形成事件报告。
+
+这节课不只是写一个 Python 日志分析脚本，而是构建一个小型 SOC 告警分析系统。
+一、先理解企业 SOC 的整体架构
+
+
+
+
+
+
+
+
+linkedin.com
+
+
+企业 SOC 通常由以下几个部分组成：
+组件	主要职责
+SIEM	收集、关联、分析各种安全日志
+IDS/IPS	网络入侵检测和阻断
+EDR	终端行为监控和恶意程序检测
+WAF	Web 应用攻击检测和防护
+SOAR	自动化安全响应和工作流
+SOC 分析人员	分析告警、研判事件、协调处置
+
+它们之间的关系：
+1. 防火墙、WAF、IDS、EDR 产生安全事件。
+2. SIEM 收集这些事件，进行规则匹配和关联分析。
+3. SOC 分析人员检查告警，判断真假。
+4. 根据事件等级采取相应措施。
+5. SOAR 可以执行自动化响应，例如封禁 IP、隔离终端。
+6. SOC 人员验证处置效果并关闭事件。
+注意：SIEM 负责发现和关联问题，SOAR 负责编排响应动作，SOC 负责整个安全运营过程。
+二、建立本课程的企业模拟环境
+我们继续使用现有 Kali 和 Ubuntu 实验环境，不额外安装大型 SIEM 平台。
+实验网络拓扑
+Kali Linux
+
+192.168.79.20
+攻击模拟 / SOC 分析端
+
+
+Ubuntu 16.04
+
+192.168.79.22
+Docker / DVWA 靶场
+
+
+Docker 容器
+
+vulnerables/web-dvwa
+
+Apache 日志、Web 访问日志、应用安全日志
+
+
+本课的实验目标：
+- 模拟真实企业 Web 攻击告警。
+- 将不同来源的安全日志统一处理。
+- 识别暴力破解、SQL 注入、扫描行为。
+- 关联同一个攻击源的多个告警。
+- 根据规则划分 P1、P2、P3、P4 事件。
+- 自动生成响应建议和事件报告。
+所有实验都在你自己的授权靶场内完成。
+三、第一步：收集企业安全日志
+SOC 首先要解决的问题是：日志从哪里来？
+
+在企业环境中，可能有以下日志来源：
+日志来源	可以发现什么
+Apache/Nginx	Web 扫描、SQL 注入、异常请求
+SSH auth.log	SSH 暴力破解、异常登录
+防火墙	异常连接、端口扫描
+Suricata	网络攻击特征
+Windows Event	Windows 登录失败、权限变更
+EDR	恶意进程、异常程序行为
+
+1. 检查 Ubuntu 上的 Docker 容器
+你之前已经遇到过一个问题：
+
+DVWA 的 Apache 在 Docker 容器内部运行，所以 Ubuntu 宿主机上直接执行：
+ls /var/log/apache2/
+
+
+找不到 DVWA 的 Apache 日志，这是正常的。
+
+先在 Ubuntu 执行：
+docker ps
+
+
+找到 DVWA 容器名称或 ID。
+
+然后检查 Apache 日志目录：
+docker exec -it <容器名称或ID> ls -lh /var/log/apache2/
+
+
+再检查 Docker 日志驱动：
+docker inspect -f '{{.HostConfig.LogConfig.Type}}' <容器名称或ID>
+
+
+如果是 json-file，可以通过：
+docker logs --since 1h <容器名称或ID>
+
+
+查看最近一小时的容器标准输出和错误输出。
+
+注意：docker logs 只能读取容器的 stdout/stderr，不保证能读取所有 Apache 文件日志。如果 Apache 将访问日志写入普通文件，就需要从容器内部读取。
+
+例如：
+docker exec <容器名称或ID> tail -n 50 /var/log/apache2/access.log
+
+
+如果想在 Ubuntu 宿主机保存一份日志副本：
+docker exec <容器名称或ID> cat /var/log/apache2/access.log > /tmp/dvwa-access.log
+
+
+这样我们就得到了一个可以交给 SOC 分析的日志文件。
+四、第二步：理解 SOC 告警分析
+企业 SOC 不会简单地看到一条日志就认定发生了攻击。
+
+例如：
+192.168.79.20 - - [11/Dec/2026:10:10:01] "GET /dvwa/login.php HTTP/1.1" 200
+192.168.79.20 - - [11/Dec/2026:10:10:02] "POST /dvwa/login.php HTTP/1.1" 200
+192.168.79.20 - - [11/Dec/2026:10:10:03] "POST /dvwa/login.php HTTP/1.1" 200
+192.168.79.20 - - [11/Dec/2026:10:10:04] "POST /dvwa/login.php HTTP/1.1" 200
+
+
+这几条日志代表什么？
+
+可能是：
+- 正常用户连续登录。
+- 用户忘记密码。
+- 自动化登录测试。
+- 暴力破解攻击。
+仅仅看到 POST 请求，不能判断是暴力破解。
+
+SOC 必须结合：
+1. 请求频率。
+2. 请求目标。
+3. HTTP 状态码。
+4. 用户身份。
+5. 同一个 IP 的其他行为。
+6. IDS、WAF、认证日志等其他数据源。
+事件分级
+企业通常根据影响范围、攻击成功程度、资产重要性、数据敏感程度等因素划分事件等级。
+
+本课程采用四级模拟标准：
+等级	含义	示例
+P1	紧急	核心服务器被入侵、重大数据泄露
+P2	高危	确认成功的攻击、重要资产失陷
+P3	中危	暴力破解、持续扫描、攻击尝试
+P4	低危	单次异常请求、低风险探测
+
+这里的 P1～P4 是本课程定义的实验分级，不是所有企业统一使用的标准。
+
+特别注意：告警等级不等于事件等级。
+
+例如：
+
+Suricata 检测到一次 SQL 注入特征，可以产生高危告警，但如果没有证据证明攻击成功，不能直接认定服务器已经被入侵。
+
+五、第三步：编写一个小型 SOC 告警分析系统
+我们用 Python 实现一个简化版 SOC 分析引擎。
+
+实现以下功能：
+1. 读取多来源安全日志。
+2. 统一日志字段。
+3. 检测暴力破解。
+4. 检测 SQL 注入。
+5. 检测端口扫描。
+6. 对告警进行事件分级。
+7. 按攻击 IP 关联告警。
+8. 生成 JSON 事件报告。
+实验文件统一放在你的 Kali 项目目录：
+mkdir -p ~/python-security/lesson48
+cd ~/python-security/lesson48
+
+
+1. 创建模拟企业安全日志
+创建：
+nano soc_events.json
+
+
+写入以下内容：
+
+[
+  {
+    "timestamp": "2026-12-11T10:00:01",
+    "source": "ssh",
+    "src_ip": "192.168.79.50",
+    "event": "login_failed",
+    "username": "root",
+    "count": 12,
+    "asset": "ubuntu-server",
+    "success": false
+  },
+  {
+    "timestamp": "2026-12-11T10:01:01",
+    "source": "apache",
+    "src_ip": "192.168.79.50",
+    "event": "sql_injection",
+    "path": "/dvwa/vulnerabilities/sqli/?id=1%27%20OR%201=1",
+    "asset": "dvwa",
+    "success": false
+  },
+  {
+    "timestamp": "2026-12-11T10:02:01",
+    "source": "suricata",
+    "src_ip": "192.168.79.50",
+    "event": "port_scan",
+    "port_count": 35,
+    "asset": "ubuntu-server",
+    "success": false
+  },
+  {
+    "timestamp": "2026-12-11T10:03:01",
+    "source": "edr",
+    "src_ip": "192.168.79.50",
+    "event": "malicious_process",
+    "process": "suspicious.exe",
+    "asset": "windows-server",
+    "success": true
+  },
+  {
+    "timestamp": "2026-12-11T10:04:01",
+    "source": "ssh",
+    "src_ip": "192.168.79.60",
+    "event": "login_failed",
+    "username": "admin",
+    "count": 2,
+    "asset": "ubuntu-server",
+    "success": false
+  }
+]
+
+
+
+这里模拟了四种不同来源的安全数据：
+- SSH 登录日志。
+- Apache Web 日志。
+- Suricata 网络检测日志。
+- EDR 终端检测日志。
+注意：这些是为了教学而构造的标准化事件，并不是直接从四个产品导出的原始日志。实际企业需要先通过日志解析器将原始格式转换为统一字段。
+2. 编写 SOC 分析引擎
+创建：
+nano soc_engine.py
+
+
+完整代码：
+
+import json
+from collections import defaultdict
+from pathlib import Path
+
+LOG_FILE = Path("soc_events.json")
+REPORT_FILE = Path("soc_report.json")
+
+
+def detect_event(event):
+    """识别安全事件"""
+
+    event_type = event.get("event")
+    count = event.get("count", 0)
+
+    if event_type == "login_failed" and count >= 10:
+        return "暴力破解", "P3"
+
+    if event_type == "sql_injection":
+        return "SQL注入尝试", "P3"
+
+    if event_type == "port_scan":
+        if event.get("port_count", 0) >= 30:
+            return "大范围端口扫描", "P3"
+
+    if event_type == "malicious_process":
+        if event.get("success") is True:
+            return "恶意进程执行", "P2"
+
+    return None, None
+
+
+def analyze():
+    with LOG_FILE.open("r", encoding="utf-8") as f:
+        events = json.load(f)
+
+    incidents = defaultdict(list)
+
+    for event in events:
+        name, level = detect_event(event)
+
+        if not name:
+            continue
+
+        incident = {
+            "timestamp": event.get("timestamp"),
+            "source": event.get("source"),
+            "src_ip": event.get("src_ip"),
+            "asset": event.get("asset"),
+            "event": name,
+            "level": level,
+            "details": event
+        }
+
+        incidents[event.get("src_ip", "unknown")].append(
+            incident
+        )
+
+    report = []
+
+    for src_ip, alerts in incidents.items():
+
+        # 取该攻击源最高严重等级
+        priority = {"P1": 4, "P2": 3, "P3": 2, "P4": 1}
+
+        highest = max(
+            alerts,
+            key=lambda x: priority[x["level"]]
+        )["level"]
+
+        report.append({
+            "src_ip": src_ip,
+            "incident_level": highest,
+            "alert_count": len(alerts),
+            "alerts": alerts,
+            "response": get_response(highest)
+        })
+
+    with REPORT_FILE.open("w", encoding="utf-8") as f:
+        json.dump(
+            report,
+            f,
+            ensure_ascii=False,
+            indent=4
+        )
+
+    print(f"分析完成，共发现 {len(report)} 个攻击源")
+
+    for item in report:
+        print(
+            f"[{item['incident_level']}] "
+            f"攻击源: {item['src_ip']} "
+            f"告警数: {item['alert_count']}"
+        )
+
+    print(f"报告已保存: {REPORT_FILE}")
+
+
+def get_response(level):
+
+    actions = {
+        "P1": [
+            "立即启动重大安全事件响应",
+            "评估核心资产和数据是否失陷",
+            "协调隔离受影响系统",
+            "保全证据并通知负责人"
+        ],
+        "P2": [
+            "调查恶意行为及影响范围",
+            "评估隔离受影响主机",
+            "检查账号、进程和网络连接",
+            "保全相关日志"
+        ],
+        "P3": [
+            "检查攻击源及关联告警",
+            "评估是否需要封禁来源 IP",
+            "持续监控目标资产"
+        ],
+        "P4": [
+            "记录告警",
+            "观察是否出现重复异常行为"
+        ]
+    }
+
+    return actions[level]
+
+
+if __name__ == "__main__":
+    analyze()
+
+
+
+
+3. 运行程序
+在 Kali 执行：
+cd ~/python-security/lesson48
+python soc_engine.py
+
+
+预期输出：
+分析完成，共发现 2 个攻击源
+
+[P3] 攻击源: 192.168.79.50 告警数: 3
+[P2] 攻击源: 192.168.79.50 告警数: 1
+
+报告已保存: soc_report.json
+
+
+这里需要特别指出一个设计问题：上面的示例代码按攻击源分组，但没有把不同级别的告警真正合并为一个最终事件。我们下一步会修正这一点，让同一攻击源的告警形成一个完整事件。
+六、第四步：修正事件关联逻辑
+这里涉及 SOC 一个非常重要的概念：告警关联（Alert Correlation）。
+
+同一个 IP 在短时间内对同一个企业网络发起多种攻击，SOC 不应该将每条告警都当作完全独立的安全事件。
+
+例如：
+攻击源：192.168.79.50
+1. SSH 暴力破解
+   P3
+   SSH 登录失败 12 次
+2. SQL 注入尝试
+   P3
+   Apache 检测到 SQL 注入特征
+3. 端口扫描
+   P3
+   探测 35 个端口
+4. 恶意进程执行
+   P2
+   EDR 报告恶意进程执行
+
+关联结果
+关联告警数量
+
+4 条
+
+最高事件等级
+P2
+
+
+这里我们要把同一攻击源的四条告警合并成一个事件。
+
+另外，P2 是根据当前实验规则得出的初步研判等级，不能仅凭 EDR 标签就证明攻击者已经控制了服务器。
+
+将 soc_engine.py 中的 analyze() 函数替换为下面的版本：
+
+def analyze():
+    with LOG_FILE.open("r", encoding="utf-8") as f:
+        events = json.load(f)
+
+    incidents = defaultdict(list)
+
+    for event in events:
+        name, level = detect_event(event)
+
+        if not name:
+            continue
+
+        incident = {
+            "timestamp": event.get("timestamp"),
+            "source": event.get("source"),
+            "src_ip": event.get("src_ip"),
+            "asset": event.get("asset"),
+            "event": name,
+            "level": level,
+            "details": event
+        }
+
+        incidents[event.get("src_ip", "unknown")].append(
+            incident
+        )
+
+    priority = {"P1": 4, "P2": 3, "P3": 2, "P4": 1}
+
+    report = []
+
+    for src_ip, alerts in incidents.items():
+
+        highest = max(
+            alerts,
+            key=lambda x: priority[x["level"]]
+        )["level"]
+
+        report.append({
+            "src_ip": src_ip,
+            "incident_level": highest,
+            "alert_count": len(alerts),
+            "alerts": alerts,
+            "response": get_response(highest)
+        })
+
+    with REPORT_FILE.open("w", encoding="utf-8") as f:
+        json.dump(
+            report,
+            f,
+            ensure_ascii=False,
+            indent=4
+        )
+
+    print(f"分析完成，共发现 {len(report)} 个关联事件")
+
+    for item in report:
+        print(
+            f"[{item['incident_level']}] "
+            f"攻击源: {item['src_ip']} "
+            f"告警数: {item['alert_count']}"
+        )
+
+    print(f"报告已保存: {REPORT_FILE}")
+
+
+运行：
+python soc_engine.py
+
+
+正确预期输出：
+分析完成，共发现 1 个关联事件
+
+[P2] 攻击源: 192.168.79.50 告警数: 4
+
+报告已保存: soc_report.json
+
+
+这里有一个值得注意的细节：
+
+原始数据中还有 192.168.79.60 的两次 SSH 登录失败，但没有达到我们设置的 10 次阈值，所以没有生成告警。
+
+这就是 SOC 的告警过滤机制。
+
+不过，实际企业 SOC 不能仅按 IP 合并所有事件。还应该考虑时间窗口、目标资产、账号、会话、攻击行为和证据关联。不同时间发生的攻击不能无条件合并。
+七、第五步：SOC 事件响应流程
+告警出来之后，分析人员并不是直接执行封禁，而是要经过标准化响应流程。
+
+
+
+
+
+
+
+
+infosecinstitute.com
+
+
+企业事件响应通常可以划分为六个阶段：
+阶段	SOC 工作
+1. 发现	SIEM 接收并生成告警
+2. 研判	判断是否真实攻击
+3. 分级	确定事件影响和优先级
+4. 遏制	封禁攻击源、隔离受影响主机
+5. 根除与恢复	清除恶意程序、修复漏洞、恢复服务
+6. 复盘	整理证据、形成报告、完善规则
+
+1. 遏制阶段
+假设经过调查，确认 192.168.79.50 是恶意攻击源。
+
+可以在 Ubuntu 上检查现有连接：
+sudo ss -antup
+
+
+检查是否存在相关连接。
+
+如果确定需要临时封禁，可以使用：
+sudo iptables -I INPUT -s 192.168.79.50 -j DROP
+
+
+验证规则：
+sudo iptables -L INPUT -n -v --line-numbers
+
+
+解除封禁：
+sudo iptables -D INPUT -s 192.168.79.50 -j DROP
+
+
+注意： 这里的封禁操作只针对你自己的实验网络。实际企业中还必须确认 IP 是否属于 NAT 出口、共享代理、合法扫描器或内部业务系统，避免误伤。
+
+如果攻击已经发生在 DVWA 容器内，还要检查容器本身，而不只是 Ubuntu 宿主机：
+docker ps
+docker logs --since 1h <容器名称或ID>
+docker exec <容器名称或ID> ps aux
+
+
+对于 Docker 网络，宿主机 INPUT 规则不一定能拦截所有经过 Docker 转发链的流量，具体还要检查 FORWARD、DOCKER-USER 等规则链。
+2. 根除与恢复阶段
+例如发现 Web 网站被植入恶意 PHP 文件：
+- 保存可疑文件副本及哈希。
+- 检查文件修改时间和创建时间。
+- 检查 Apache 访问日志。
+- 查找异常 PHP 文件和进程。
+- 修复漏洞入口。
+- 更换可能泄露的账号密码。
+- 恢复干净版本。
+- 重新验证网站安全性。
+这些操作就会用到第46课的恶意软件分析和第47课的数字取证知识。
+3. 事件关闭阶段
+SOC 不能因为封禁了 IP 就直接关闭事件。
+
+至少需要确认：
+- 攻击流量是否已经停止？
+- 是否存在其他攻击源？
+- 是否有成功登录记录？
+- 是否发生数据泄露？
+- 是否清除了恶意文件？
+- 漏洞是否已经修复？
+- 相关日志和证据是否保存？
+
+八、第六步：生成 SOC 事件报告
+我们已经生成了 soc_report.json。
+
+查看报告：
+cat soc_report.json
+
+
+其中会包含：
+- 攻击源 IP。
+- 关联告警数量。
+- 最高事件等级。
+- 每条告警的时间。
+- 日志来源。
+- 受影响资产。
+- 建议响应措施。
+这份 JSON 可以进一步交给企业的工单系统，或者通过 API 发送给 SOAR 平台。
+
+实际企业还会记录事件编号、负责人、研判结论、处置时间、证据编号和关闭原因。
+九、真正的企业 SOC 会使用什么工具？
+
+
+
+
+
+
+
+
+
+
+1. Wazuh
+建议后续实操
+开源 SIEM/XDR 安全平台，可收集 Linux、Windows 日志，进行规则检测、文件完整性监控和安全告警。
+
+官方网站
+
+
+
+
+
+
+
+
+
+
+
+
+
+2. Splunk Enterprise Security
+
+商业 SIEM 平台，擅长大规模日志检索、关联分析和安全事件调查。
+
+官方网站
+
+
+
+
+
+
+
+
+
+
+
+
+
+3. Elastic Security
+
+基于 Elastic Stack 的安全分析平台，适合日志检索、检测规则和时间线调查。
+
+官方网站
+
+
+
+
+
+
+
+
+
+
+
+
+
+4. TheHive
+
+安全事件管理和协作平台，适合创建事件、分配分析人员、记录调查过程和管理处置任务。
+
+官方网站
+
+
+
+十、本课实验验收
+完成下面这些检查，基本就掌握了 SOC 的核心工作流程。
+第48课完成情况
+0/8
+
+
+
+[ ] 成功读取并分析 soc_events.json
+[ ] 能够识别 SSH 暴力破解行为
+[ ] 能够识别 SQL 注入和端口扫描告警
+[ ] 能够将同一攻击源的多条告警关联起来
+[ ] 能够根据规则计算最高事件等级
+[ ] 能够生成 soc_report.json 事件报告
+[ ] 能够解释封禁、根除、恢复和事件关闭的区别
+[ ] 能够说明 SIEM、SOAR、EDR 的区别
+
+十一、课后思考：真正的 SOC 为什么需要关联分析？
+假设企业出现下面的情况：
+1. 10:00，防火墙发现某 IP 扫描了 30 个端口。
+2. 10:02，WAF 发现同一个 IP 尝试 SQL 注入。
+3. 10:03，SSH 发现该 IP 连续登录失败。
+4. 10:05，EDR 发现某台服务器出现异常进程。
+如果只看每条日志，可能只是四个独立告警。
+
+但如果将时间、攻击源、目标资产和攻击行为关联起来，就可能发现一个完整的攻击过程。
+
+这就是 SOC 的核心价值：从大量孤立的安全告警中发现有意义的攻击事件。
+
+下一步建议： 你的实验环境已经有 Kali、Ubuntu、Docker DVWA 和 Suricata。下一阶段可以真正部署 Wazuh，把 Ubuntu 和 Kali 的日志接入 SIEM，而不是继续使用模拟 JSON 数据。这样就能从编写 SOC 分析脚本，进阶到实际企业安全运营平台的搭建与使用。

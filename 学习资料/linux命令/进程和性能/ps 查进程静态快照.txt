@@ -1,0 +1,37 @@
+ps常用写法
+ps		# 查看当前终端关联的进程
+ps aux		# BSD 风格：显示所有用户的所有进程（最常用）
+ps -ef          	# System V 风格：全格式列表，含 PPID
+ps -ef --forest 	# 以树状显示父子关系（GNU/Linux）
+ps -u 用户名    	# 指定用户的进程
+ps -p 1234      	# 指定 PID
+ps -C nginx     	# 按命令名筛选
+ps aux 输出字段
+
+字段		含义
+USER		进程所有者
+PID		进程 ID
+%CPU / %MEM	CPU / 内存占用率
+VSZ / RSS		虚拟内存 / 实际物理内存（KB）
+TTY		关联终端，? 表示无终端（守护进程）
+STAT		进程状态
+START / TIME	启动时间 / 累计 CPU 时间
+COMMAND	启动命令
+
+常见 STAT 状态
+R 运行中　S 可中断睡眠　D 不可中断睡眠（通常在等 IO）
+T 已停止　Z 僵尸进程
+附加符号：s 会话首进程、+ 前台进程组、l 多线程、< 高优先级、N 低优先级
+
+实用技巧
+ps aux | grep nginx              	# 查找进程（会匹配到 grep 自己）
+ps aux | grep [n]ginx            	# 小技巧：避免匹配到 grep 本身
+ps aux --sort=-%mem | head	# 按内存降序，看谁最占内存
+ps aux --sort=-%cpu | head 	# 按 CPU 降序
+ps -eo pid,ppid,user,%cpu,%mem,cmd   # 自定义输出列
+ps -o pid,etime,cmd -p 1234	# 查看进程已运行多久
+pgrep -a nginx		# 更简洁的按名查找（配合 pkill 杀进程）
+
+小提示
+ps aux 前面没有 -，ps -ef 有 -，两种风格混用可能出现意料之外的结果。
+发现僵尸进程（Z）时，要处理的是它的父进程，而不是僵尸本身。

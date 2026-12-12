@@ -1,0 +1,30 @@
+nohup 命令简要总结
+作用： 让命令忽略挂断信号（SIGHUP），常用于退出终端后继续运行后台任务。
+
+1. 常用命令
+nohup command &                       # 后台运行，默认输出通常写入 nohup.out
+nohup java -jar app.jar &             # 后台启动 Java 程序
+nohup java -jar app.jar > app.log 2>&1 &  # 输出和错误都写入 app.log
+nohup ./start.sh > start.log 2>&1 &   # 后台运行脚本并记录日志
+
+2. 常用符号说明
+nohup	忽略挂断信号，使程序通常不因终端关闭而退出
+&	让命令在后台运行
+>	将标准输出重定向到文件，覆盖原内容
+2>&1	将标准错误重定向到标准输出当前指向的位置
+例如：
+nohup java -jar app.jar > app.log 2>&1 &
+这条命令的意思是：后台启动 Java 程序，并将标准输出和标准错误都写入 app.log。
+
+3. 如何查看和停止进程？
+jobs -l                 # 查看当前 Shell 的后台任务
+ps -ef | grep '[a]pp.jar'  # 查找 Java 程序进程
+tail -f app.log         # 实时查看日志
+kill 1234               # 请求 PID 为 1234 的进程正常退出
+注意：jobs 只能查看当前 Shell 的任务；nohup 本身不会自动守护程序，也不保证程序崩溃后自动重启。
+
+4. nohup 和 & 的区别
+- nohup：处理挂断信号，减少终端关闭导致程序退出的风险。
+- &：让命令在后台运行。
+- 两者结合：常用于 SSH 断开后仍希望程序继续运行的场景。
+记忆口诀： nohup 防挂断，& 放后台，> app.log 2>&1 保存日志。

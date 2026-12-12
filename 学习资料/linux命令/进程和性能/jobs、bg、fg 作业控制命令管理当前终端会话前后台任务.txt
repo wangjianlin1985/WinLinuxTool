@@ -1,0 +1,53 @@
+jobs、bg、fg 是 shell（bash/zsh）内置的作业控制命令，用来管理当前终端会话里的前台/后台任务。作业只属于当前 shell，换个终端或断开 SSH 就看不到了。
+
+命令	作用
+jobs	列出当前 shell 的所有作业及状态
+fg	把作业调到前台运行（会占住终端）
+bg	让被暂停的作业在后台继续运行
+
+jobs            # 列出作业
+jobs -l         # 同时显示 PID
+jobs -p         # 只显示 PID
+fg              # 把"当前作业"（带 + 号）调到前台
+fg %2           # 把 2 号作业调到前台
+bg %1           # 让 1 号作业在后台继续运行
+
+jobs 输出怎么看
+[1]-  Stopped    vim a.txt
+[2]+  Running    python app.py &
+[3]   Running    sleep 100 &
+[1]、[2]：作业号。
++：当前作业（fg/bg 不带参数时操作它）；-：上一个作业。
+状态：Running（后台运行中）、Stopped（已暂停）、Done（已完成）。
+
+作业号写法
+写法	含义
+%1	1 号作业
+%% 或 %+	当前作业
+%-	上一个作业
+%vim	命令以 vim 开头的作业
+%?app	命令中包含 app 的作业
+
+典型流程
+python long_task.py     # 前台运行，发现要跑很久
+# 按 Ctrl+Z             → 暂停，进入 Stopped 状态
+bg                      # 放到后台继续跑
+jobs                    # 确认状态
+fg                      # 需要时再调回前台
+# 按 Ctrl+C             → 在前台时终止它
+
+直接在后台启动：command &。
+
+相关快捷键
+Ctrl+Z：暂停前台进程（发 SIGTSTP），并不是终止。
+Ctrl+C：终止前台进程（发 SIGINT）。
+
+小提示
+退出终端时，仍在运行的后台作业默认会收到 SIGHUP 被终止。想让它们存活：
+    启动时用 nohup command &；
+    已经在跑的用 disown %1（把作业从 shell 的作业表里移除，不再发 SIGHUP）；
+    或 disown -h %1（保留在作业表，但不发 SIGHUP）。
+kill %1 可以直接按作业号杀作业，不用查 PID。
+后台作业的输出仍会打到当前终端，干扰输入，建议重定向：command > log 2>&1 &。
+有 Stopped 作业时直接退出 shell，会提示 “There are stopped jobs”，再退一次才会真正退出并终止它们。
+作业控制只适合临时用；长期任务用 tmux/screen 或 systemd 更稳妥。

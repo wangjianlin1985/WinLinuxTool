@@ -1,0 +1,39 @@
+less /var/log/messages
+执行后进入交互式查看界面，可以逐页浏览文件，按 q 退出。
+
+按键		作用
+空格 或 PageDown	向下翻一页
+b 或 PageUp	向上翻一页
+Enter 或 j		向下移动一行
+k		向上移动一行
+g		跳到文件开头
+G		跳到文件末尾
+/关键词		从当前位置向下搜索关键词
+?关键词		从当前位置向上搜索关键词
+n		跳到下一个搜索结果
+N		跳到上一个搜索结果
+q		退出 less
+注意：这些是进入 less 界面后按的键，不是在 Bash 命令行中输入的命令。
+
+常用命令形式
+命令			作用
+less a.txt			分页查看文件
+less -N a.txt		显示行号
+less +G a.txt		打开后直接跳到文件末尾
+less +10 a.txt		打开后跳到第 10 行附近
+less /var/log/messages	查看系统日志
+docker ps -a \| less		分页查看命令输出
+如果要查看 Docker 日志，也可以使用：			
+docker logs 容器名 2>&1 | less
+其中 2>&1 将标准错误输出合并到标准输出，再由 less 分页显示。
+
+四、搜索示例
+假设要查看日志中有没有 error：
+less /var/log/messages
+进入界面后输入：
+/error
+
+按 Enter 开始向下搜索。
+- 按 n：查看下一个匹配结果。
+- 按 N：查看上一个匹配结果。
+- 按 q：退出查看。

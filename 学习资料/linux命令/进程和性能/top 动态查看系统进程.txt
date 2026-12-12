@@ -1,0 +1,48 @@
+top 是实时刷新的进程/系统监控工具，默认每 3 秒更新一次，按 q 退出。
+启动参数
+top              # 默认启动
+top -d 1         # 刷新间隔改为 1 秒
+top -p 1234      # 只监控指定 PID（多个用逗号分隔）
+top -u 用户名    # 只显示指定用户的进程
+top -b -n 1      # 批处理模式，输出一次后退出（适合脚本/重定向）
+top -H           # 以线程为单位显示
+
+顶部概览区
+第一行：当前时间、运行时长、登录用户数、load average（1/5/15 分钟平均负载）。负载持续高于 CPU 核数说明系统吃紧。
+Tasks：进程总数及 running / sleeping / stopped / zombie 数量。
+%Cpu(s)：
+us 用户态　sy 内核态　ni 低优先级用户态
+id 空闲　wa 等待 IO　hi/si 硬/软中断　st 虚拟机被抢占
+MiB Mem / Swap：total / free / used / buff/cache。看内存是否够用，应关注 avail Mem，而不是 free。
+
+进程列表字段
+PID / USER	进程 ID / 所有者
+PR / NI		优先级 / nice 值
+VIRT / RES / SHR	虚拟内存 / 常驻物理内存 / 共享内存
+S		状态（R/S/D/T/Z，同 ps）
+%CPU / %MEM	CPU / 内存占用率
+TIME+		累计 CPU 时间
+COMMAND	命令名
+
+交互快捷键
+P / M / T	按 CPU / 内存 / 运行时间排序
+1	展开显示每个 CPU 核心
+k	杀进程（输入 PID 和信号）
+r	修改进程 nice 值
+c	切换显示完整命令行
+u	过滤指定用户
+H	切换线程视图
+d / s	修改刷新间隔
+f	选择显示的字段
+W	把当前配置保存到 ~/.toprc
+q	退出
+
+排查思路
+CPU 高：按 P 排序，看是哪个进程；wa 高则是磁盘 IO 瓶颈。
+内存高：按 M 排序；注意 buff/cache 是可回收的，不算真正占用。
+load 高但 CPU 不高：多半是大量进程卡在 IO（状态 D）。
+st 偏高：云主机被宿主机抢占资源，应用本身排查不出问题。
+
+小提示
+htop 是更友好的替代品（彩色、可鼠标操作、树状视图），但通常需要额外安装。
+top 里的 %CPU 在多核机器上可超过 100%（如 200% 表示占满 2 个核）

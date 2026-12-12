@@ -1,0 +1,42 @@
+pstree 以树状图显示进程的父子关系，比 ps -ef 更直观地看出"谁启动了谁"。
+
+基本用法
+pstree            # 显示整棵进程树（相同的子进程会合并显示）
+pstree -p         # 显示 PID
+pstree -a         # 显示完整命令行参数
+pstree -u         # 显示用户切换（用户名变化处会标注）
+pstree 用户名     # 只显示指定用户的进程树
+pstree 1234       # 以指定 PID 为根显示子树
+
+常用选项
+-p	显示 PID（同时会取消相同子进程的合并）
+-a	显示命令行参数
+-n	按 PID 数字排序（默认按名称排序）
+-H PID	高亮指定进程及其祖先
+-s PID	显示指定进程的父进程链（向上追溯）
+-T	隐藏线程，只显示进程
+-t	显示线程的完整名称
+-l	不截断过长的行
+-g	显示进程组 ID（PGID）
+-A / -U	使用 ASCII / UTF-8 字符画线
+
+输出怎么看
+systemd─┬─sshd───sshd───bash───pstree
+        ├─nginx───2*[nginx]
+        └─cron
+─┬─ / ├─ / └─：分支，表示有多个子进程。
+2*[nginx]：合并显示，表示有 2 个相同的 nginx 子进程。
+{name}（花括号）：表示线程，用 -T 可隐藏。
+根节点通常是 systemd 或 init（PID 1）。
+
+实用示例
+pstree -ap                # 最常用：带参数 + PID，信息最全
+pstree -sp 1234           # 查看某进程是怎么一层层被启动的
+pstree -ap nginx          # 查看 nginx 用户下的进程树（若有该用户）
+pstree -ap $(pgrep -o nginx)   # 以最老的 nginx 进程为根，看完整子树
+
+小提示
+排查"这个进程是谁拉起来的"用 pstree -sp PID；排查"这个服务下有哪些子进程"用 pstree -ap PID。
+杀进程前用它确认父子关系：杀掉父进程，子进程通常会被 systemd（PID 1）接管，而不是随之消失。
+如果系统没有该命令，一般在 psmisc 包中（apt install psmisc / yum install psmisc）。
+不装 pstree 时，ps -ef --forest 或 ps axjf 也能显示树状结构。

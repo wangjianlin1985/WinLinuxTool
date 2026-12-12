@@ -1,0 +1,46 @@
+pgrep 按名称或其他属性查找进程，直接输出匹配的 PID，省去 ps aux | grep 的麻烦（也不会匹配到自己）。
+
+基本用法
+pgrep nginx          # 输出进程名包含 nginx 的 PID
+pgrep -l nginx       # 同时显示进程名
+pgrep -a nginx       # 同时显示完整命令行（最常用）
+pgrep -c nginx       # 只输出匹配的进程数量
+
+常用选项
+-f	匹配完整命令行，而不仅是进程名
+-x	进程名必须完全匹配
+-i	忽略大小写
+-u 用户名	只匹配指定用户的进程
+-P PPID	只匹配指定父进程的子进程
+-t tty	只匹配指定终端
+-n / -o	只输出最新 / 最老的一个匹配进程
+-v	反向匹配（排除）
+-d 分隔符	自定义输出分隔符，默认换行
+
+实用示例
+pgrep -f "python app.py"    # 按完整命令行匹配（区分同名不同参数的进程）
+pgrep -x sshd               # 精确匹配，避免匹配到 sshd-xxx
+pgrep -u root -a sshd       # 查看 root 的 sshd 进程
+pgrep -d, nginx             # 输出 1234,1235,1236，方便传给其他命令
+ps -p $(pgrep -d, nginx) -o pid,etime,cmd   # 配合 ps 查看详情
+
+在脚本中判断进程是否存在
+bash
+if pgrep -x nginx > /dev/null; then
+    echo "nginx 正在运行"
+else
+    echo "nginx 未运行"
+fi
+匹配到返回退出码 0，没匹配到返回 1，所以可直接用于 if 判断。
+
+与 pkill 的关系
+pkill 与 pgrep 使用相同的匹配规则，但直接发信号：
+
+pkill nginx              # 向匹配的进程发 SIGTERM
+pkill -9 -f "app.py"     # 强制杀死命令行包含 app.py 的进程
+pkill -u 用户名          # 杀掉某用户的所有进程
+
+小提示
+默认只匹配进程名（最长 15 个字符），较长的名字或带参数的命令要加 -f。
+用 pkill 前，建议先用 pgrep -a 确认匹配结果，避免误杀。
+-f 模式下，pattern 是正则表达式，注意特殊字符转义。

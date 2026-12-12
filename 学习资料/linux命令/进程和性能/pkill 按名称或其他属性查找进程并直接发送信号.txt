@@ -1,0 +1,49 @@
+pkill 按名称或其他属性查找进程并直接发送信号（默认 SIGTERM），匹配规则与 pgrep 完全一致。
+
+基本用法
+pkill nginx            # 向进程名包含 nginx 的进程发 SIGTERM（正常终止）
+pkill -9 nginx         # 发 SIGKILL，强制杀死
+pkill -HUP nginx       # 发 SIGHUP，常用于让服务重载配置
+pkill -f "python app.py"   # 按完整命令行匹配
+
+常用选项
+-信号 / -s 信号	指定信号，如 -9、-KILL、-HUP
+-f	匹配完整命令行，而不仅是进程名
+-x	进程名必须完全匹配
+-i	忽略大小写
+-u 用户名	只匹配指定用户的进程
+-t tty	只匹配指定终端下的进程
+-P PPID	只匹配指定父进程的子进程
+-n / -o	只杀最新 / 最老的一个匹配进程
+-v	反向匹配（杀掉不匹配的，危险）
+-e	杀死后输出被杀进程的名称和 PID
+-c	输出被匹配（发信号）的进程数（部分版本支持）
+
+常见信号
+信号	编号	含义
+SIGTERM	15	请求终止，进程可做清理（默认）
+SIGKILL	9	强制杀死，无法捕获，不做清理
+SIGHUP	1	挂起/重载配置
+SIGINT	2	中断（等同 Ctrl+C）
+SIGSTOP / SIGCONT	19 / 18	暂停 / 继续进程
+SIGUSR1 / SIGUSR2	10 / 12	用户自定义，由程序决定行为
+
+实用示例
+pkill -x sshd -u root         # 精确匹配 root 的 sshd 进程
+pkill -u 用户名               # 踢掉某用户的所有进程
+pkill -t pts/1                # 杀掉某终端下的所有进程
+pkill -P 1234                 # 杀掉 PID 1234 的所有子进程
+pkill -e -f "app.py"          # 杀并显示被杀了谁
+pkill -STOP -f "backup.sh"    # 暂停进程，之后 pkill -CONT 恢复
+
+安全使用建议
+先 pgrep -a 预览，再 pkill：二者规则相同，先确认匹配结果，避免误杀。
+优先 SIGTERM，不得已再 -9：-9 不给进程清理机会，可能留下临时文件、锁或损坏数据。
+尽量用 -x 精确匹配：pkill ssh 会同时匹配 sshd、ssh-agent 等，可能把自己的连接也断了。
+-f 要小心：会匹配所有命令行含该字符串的进程，包括你正在执行的 shell 命令本身（如 bash -c "pkill -f xxx" 可能杀掉自己）。
+普通用户只能杀自己的进程，杀别人的需要 sudo。
+
+相关命令
+kill PID：按 PID 精确杀。
+killall 名称：按名称杀（精确匹配进程名；注意 Solaris 上 killall 会杀所有进程）。
+pgrep：只查找不杀，用于预览。

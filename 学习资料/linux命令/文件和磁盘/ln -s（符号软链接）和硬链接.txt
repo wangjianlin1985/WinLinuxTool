@@ -1,0 +1,65 @@
+ln -s（符号链接）和硬链接，都可以让多个文件名访问同一份数据，但它们的实现原理不同。
+
+一、软链接和硬链接的区别
+1. 软链接（Symbolic Link） 
+软链接类似 Windows 快捷方式，指向目标的路径。目标被删除或移动后，软链接可能失效。
+
+2. 硬链接（Hard Link） 
+硬链接是同一 inode 对应的另一个文件名，不是指向原文件路径的快捷方式。
+
+二、主要区别
+对比项		软链接		硬链接
+命令		ln -s		ln
+inode		自己有独立 inode	与原文件相同
+能否跨文件系统	可以		不可以
+能否链接目录	通常可以		通常不允许普通用户创建
+原文件删除后	可能失效		只要还有硬链接，数据仍可访问
+ls -l 显示		有 ->		没有 ->
+
+三、动手实验（CentOS 7）
+先创建一个文件：
+mkdir -p /tmp/link-test
+cd /tmp/link-test
+echo "Hello Linux" > a.txt
+
+1. 创建软链接
+ln -s a.txt soft.txt
+ls -li
+可能看到类似结果：
+123456 -rw-r--r-- 	1 root root 12 ... a.txt
+123789 lrwxrwxrwx 1 root root  5 ... soft.txt -> a.txt
+注意：这里的 inode 数字仅为示例。
+
+读取软链接：
+cat soft.txt
+输出：
+Hello Linux
+
+删除原文件后：
+rm a.txt
+cat soft.txt
+此时通常会提示找不到文件，因为 soft.txt 指向的目标已经不存在。
+
+2. 创建硬链接
+重新创建原文件：
+echo "Hello Linux" > a.txt
+ln a.txt hard.txt
+ls -li
+此时 a.txt 和 hard.txt 的 inode 数字相同，硬链接计数通常为 2。
+
+删除原文件名：
+rm a.txt
+cat hard.txt
+
+仍然可以输出：
+Hello Linux
+因为删除 a.txt 只是删除一个文件名，hard.txt 仍然指向同一个 inode，文件数据不会因此消失。
+
+
+四、结合你之前看到的 bin -> usr/bin
+lrwxrwxrwx. 1 root root 7 Dec 14 2020 bin -> usr/bin
+开头的 l 和中间的 -> 都说明 bin 是软链接，指向 usr/bin。
+
+记住这句话就够了：
+- 软链接：保存目标路径，类似快捷方式。
+- 硬链接：多个文件名指向同一个 inode，共享同一份文件数据。
